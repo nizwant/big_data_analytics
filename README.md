@@ -27,7 +27,7 @@ The stack includes:
   docker compose exec cassandra cqlsh -e "SELECT * FROM cran_analytics.batch_package_daily_downloads LIMIT 10"
   ```
 
-  `spark-heavy-clients-poc` (`src/spark/jobs/heavy_clients_poc.py`) tests whether a model detects heavy clients (sustained traffic: at least 10 requests in at least 3 different 5-min windows of a session's first hour) better than the best single-feature rule. Session, label and feature definitions are in `src/spark/jobs/heavy_clients.py` (tests: `cd src/spark && python -m pytest`). It trains on 21 days, validates on 7, and logs the verdict to MLflow (`heavy-clients-poc`). `spark-backfill-cran-logs` loads history into HDFS, bypassing Flink; by default it builds a synthetic dev history from `example_data/cran_logs_1h.txt`, which only tests the pipeline:
+  `spark-heavy-clients-poc` (`src/spark/jobs/heavy_clients_poc.py`) tests whether a model detects heavy clients (sustained traffic: at least 10 requests in at least 3 different 5-min windows of a session's first hour) better than the best single-feature rule. Session, label and feature definitions are in `src/spark/jobs/heavy_clients.py` (tests: `cd src/spark && python -m pytest`). It trains on 21 days, validates on 7, and logs the verdict to MLflow (`heavy-clients-poc`): `pass` when the model beats the rule by at least 0.02 PR-AUC with 95% confidence. Controls: `SPLIT=source_session`, `POC_CONTROL=shuffle|planted`, `SEEDS`. `spark-backfill-cran-logs` loads history into HDFS, bypassing Flink; by default it builds a synthetic dev history from `example_data/cran_logs_1h.txt`, which only tests the pipeline:
 
   ```sh
   docker compose --profile spark-jobs run --rm spark-backfill-cran-logs
