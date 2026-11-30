@@ -1,0 +1,4 @@
+# Keep in sync with mlflow-skinny in src/spark/requirements.txt.
+mlflow==3.18.0
+# SQLAlchemy 2.1, pulled in by mlflow, uses psycopg 3 for PostgreSQL.
+psycopg[binary]==3.3.9

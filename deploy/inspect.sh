@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Prints an overview of the running stack: HDFS contents, Kafka topics and offsets,
-# the Flink consumer group lag, the Flink cluster, job and checkpoint state, and the Spark
-# cluster and its recent applications. Read-only.
+# the Flink consumer group lag, the Flink cluster, job and checkpoint state, the Spark
+# cluster and its recent applications, Airflow, and the MLflow experiments and registered
+# models. Read-only.
 # Extra arguments are passed to `docker compose`, e.g.:
 #   deploy/inspect.sh --env-file deploy/prod.env
 set -uo pipefail
@@ -138,3 +139,23 @@ section "Airflow: DAGs and import errors"
 "${DC[@]}" exec -T airflow airflow dags list --columns dag_id,is_paused 2>/dev/null \
   || echo "(airflow not reachable)"
 "${DC[@]}" exec -T airflow airflow dags list-import-errors 2>/dev/null
+
+section "MLflow: experiments and registered models"
+"${DC[@]}" exec -T mlflow python -c '
+import json, urllib.request
+api = "http://localhost:5000/api/2.0/mlflow"
+def call(path, body=None):
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(api + path, data=data, headers={"Content-Type": "application/json"})
+    return json.load(urllib.request.urlopen(req, timeout=10))
+for e in call("/experiments/search?max_results=1000").get("experiments", []):
+    runs = call("/runs/search", {"experiment_ids": [e["experiment_id"]], "max_results": 1000}).get("runs", [])
+    print("experiment %s  %s  runs=%d" % (e["experiment_id"], e["name"], len(runs)))
+models = call("/registered-models/search?max_results=1000").get("registered_models", [])
+if not models:
+    print("(no registered models yet)")
+for m in models:
+    versions = ", ".join(v["version"] for v in m.get("latest_versions", []))
+    aliases = ", ".join("%s=v%s" % (a["alias"], a["version"]) for a in m.get("aliases", []))
+    print("model %s  latest versions: %s  aliases: %s" % (m["name"], versions or "-", aliases or "-"))
+' 2>/dev/null || echo "(mlflow not reachable)"
