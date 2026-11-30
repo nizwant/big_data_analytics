@@ -327,6 +327,27 @@ services:
       cassandra:
         condition: service_healthy
 
+  # MLflow smoke test from the Spark image (src/spark/jobs/mlflow_check.py). Plain Python, no
+  # Spark, so it only needs the server. Run it after each deploy:
+  #   docker compose --profile spark-jobs run --rm spark-mlflow-check
+  spark-mlflow-check:
+    <<: *spark
+    profiles: [spark-jobs]
+    restart: "no"
+    command: ["python3", "/opt/jobs/mlflow_check.py"]
+    environment:
+      <<: *spark-env
+      # Set only on jobs that use MLflow, not in x-spark.
+      MLFLOW_TRACKING_URI: http://mlflow:5000
+      # Fail fast when the server is down; the defaults retry for about 14 minutes.
+      MLFLOW_HTTP_REQUEST_MAX_RETRIES: "3"
+      MLFLOW_HTTP_REQUEST_TIMEOUT: "30"
+      # No git in the image; stops GitPython warning on every run.
+      GIT_PYTHON_REFRESH: quiet
+    depends_on:
+      mlflow:
+        condition: service_healthy
+
   cassandra:
     image: cassandra:5.0.9
     restart: unless-stopped
@@ -444,6 +465,56 @@ services:
       retries: 10
       start_period: 60s
 
+  # MLflow metadata (runs, metrics, model registry). Kept apart from airflow-postgres. Not published.
+  mlflow-postgres:
+    image: postgres:16.16-bookworm
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: mlflow
+      # Only applied when the data directory is first initialized.
+      POSTGRES_PASSWORD: ${MLFLOW_DB_PASSWORD:-mlflow}
+      POSTGRES_DB: mlflow
+    volumes:
+      - ${MLFLOW_POSTGRES_DIR:-mlflow-postgres}:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U mlflow -d mlflow"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  # MLflow tracking server and model registry, UI at <host>:5000, http://mlflow:5000 for jobs.
+  # Artifacts go through the server, so jobs never touch /mlartifacts. Flags come from env vars.
+  mlflow:
+    build: ./src/mlflow
+    image: bigdata/mlflow:3.18.0
+    restart: unless-stopped
+    command: ["mlflow", "server", "--host", "0.0.0.0", "--port", "5000"]
+    ports:
+      - "${BIND_ADDRESS:-127.0.0.1}:5000:5000"
+    depends_on:
+      mlflow-postgres:
+        condition: service_healthy
+    environment:
+      MLFLOW_BACKEND_STORE_URI: postgresql+psycopg://mlflow:${MLFLOW_DB_PASSWORD:-mlflow}@mlflow-postgres:5432/mlflow
+      # Don't set MLFLOW_DEFAULT_ARTIFACT_ROOT, or clients write to storage directly.
+      MLFLOW_ARTIFACTS_DESTINATION: /mlartifacts
+      # Default is 4; one is enough here.
+      MLFLOW_WORKERS: "1"
+      # Background workers used only by GenAI features; ~1.6 GB of RAM otherwise.
+      MLFLOW_SERVER_ENABLE_JOB_EXECUTION: "false"
+      # Replaces the default list (localhost, private IPs), which rejects mlflow:5000.
+      MLFLOW_SERVER_ALLOWED_HOSTS: mlflow:5000,localhost:*,127.0.0.1:*,${BIND_ADDRESS:-127.0.0.1}:5000
+    volumes:
+      - ${MLFLOW_ARTIFACTS_DIR:-mlflow-artifacts}:/mlartifacts
+    healthcheck:
+      # Queries the database; /health returns 200 even with Postgres down. No curl in the image.
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:5000/api/2.0/mlflow/experiments/search?max_results=1', timeout=5)\""]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 30s
+
   mirror-log-generator:
     profiles: [dev]
     build: ./src/mirror_log_generator
@@ -509,3 +580,5 @@ volumes:
   cassandra-data:
   poller-data:
   airflow-postgres:
+  mlflow-postgres:
+  mlflow-artifacts:
