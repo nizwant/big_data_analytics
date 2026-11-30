@@ -327,6 +327,27 @@ services:
       cassandra:
         condition: service_healthy
 
+  # MLflow smoke test from the Spark image (src/spark/jobs/mlflow_check.py). Plain Python, no
+  # Spark, so it only needs the server. Run it after each deploy:
+  #   docker compose --profile spark-jobs run --rm spark-mlflow-check
+  spark-mlflow-check:
+    <<: *spark
+    profiles: [spark-jobs]
+    restart: "no"
+    command: ["python3", "/opt/jobs/mlflow_check.py"]
+    environment:
+      <<: *spark-env
+      # Set only on jobs that use MLflow, not in x-spark.
+      MLFLOW_TRACKING_URI: http://mlflow:5000
+      # Fail fast when the server is down; the defaults retry for about 14 minutes.
+      MLFLOW_HTTP_REQUEST_MAX_RETRIES: "3"
+      MLFLOW_HTTP_REQUEST_TIMEOUT: "30"
+      # No git in the image; stops GitPython warning on every run.
+      GIT_PYTHON_REFRESH: quiet
+    depends_on:
+      mlflow:
+        condition: service_healthy
+
   cassandra:
     image: cassandra:5.0.9
     restart: unless-stopped
