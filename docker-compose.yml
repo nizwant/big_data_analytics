@@ -348,6 +348,56 @@ services:
       mlflow:
         condition: service_healthy
 
+  # Dev: 30 days of synthetic history from example_data (src/spark/jobs/backfill_cran_logs.py).
+  #   docker compose --profile spark-jobs run --rm spark-backfill-cran-logs
+  spark-backfill-cran-logs:
+    <<: *spark
+    profiles: [spark-jobs]
+    restart: "no"
+    command:
+      - /opt/spark/bin/spark-submit
+      - /opt/jobs/backfill_cran_logs.py
+      - --input
+      - /opt/example_data/cran_logs_1h.txt
+      - --output
+      - hdfs://namenode:8020/data/dev/clean/cran_mirror_logs
+      - --replicate-days
+      - "30"
+    volumes:
+      - ./example_data:/opt/example_data:ro
+    depends_on:
+      spark-worker1:
+        condition: service_healthy
+      namenode:
+        condition: service_healthy
+      datanode1:
+        condition: service_healthy
+
+  # Heavy-client PoC (src/spark/jobs/heavy_clients_poc.py); on the dev history:
+  #   docker compose --profile spark-jobs run --rm \
+  #     -e HEAVY_CLIENTS_SOURCE=hdfs://namenode:8020/data/dev/clean/cran_mirror_logs spark-heavy-clients-poc
+  spark-heavy-clients-poc:
+    <<: *spark
+    profiles: [spark-jobs]
+    restart: "no"
+    command: ["/opt/spark/bin/spark-submit", "/opt/jobs/heavy_clients_poc.py"]
+    environment:
+      <<: *spark-env
+      HEAVY_CLIENTS_SOURCE: hdfs://namenode:8020/data/clean/cran_mirror_logs
+      MLFLOW_TRACKING_URI: http://mlflow:5000
+      MLFLOW_HTTP_REQUEST_MAX_RETRIES: "3"
+      MLFLOW_HTTP_REQUEST_TIMEOUT: "30"
+      GIT_PYTHON_REFRESH: quiet
+    depends_on:
+      spark-worker1:
+        condition: service_healthy
+      namenode:
+        condition: service_healthy
+      datanode1:
+        condition: service_healthy
+      mlflow:
+        condition: service_healthy
+
   cassandra:
     image: cassandra:5.0.9
     restart: unless-stopped
