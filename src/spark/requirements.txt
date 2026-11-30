@@ -4,6 +4,15 @@
 numpy==1.26.4
 pandas==2.2.3
 pyarrow==17.0.0
-# MLflow client only (tracking and model logging; no server or UI). Keep it at the
-# version of the MLflow server once that is deployed.
+# MLflow client only (tracking and model logging; no server or UI). Must match the
+# server version in src/mlflow/requirements.txt.
 mlflow-skinny==3.18.0
+# Models are trained in the driver on data Spark has already aggregated.
+scikit-learn==1.7.2
+scipy==1.15.3
+joblib==1.6.0
+threadpoolctl==3.8.0
+# Default model format of mlflow.sklearn; unlike pickle, loading it runs no code.
+skops==0.16.0
+prettytable==3.18.0
+wcwidth==0.9.5
