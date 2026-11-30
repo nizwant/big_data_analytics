@@ -20,7 +20,7 @@ The stack includes:
 - **Cassandra** 5.0.9 (single node, 1 GB heap) for the serving layer, published at `<host>:9042` without authentication, with the keyspace `cran_analytics` (SimpleStrategy, RF 1). `deploy/cassandra_init.sh` creates the `batch_*` tables of the Spark jobs; the Flink jobs will add the `rt_*` tables.
 
 - **Flink** 1.20.3 with PyFlink (1 JobManager + 1 TaskManager, 7 slots), UI at `<host>:8081`. `flink-cran-logs-job` (`src/pyflink/cran_logs_ingest.py`) reads `cran_mirror_logs` and writes: every raw line as text to `hdfs://namenode:8020/data/raw/cran_mirror_logs/dt=YYYY-MM-DD/hr=HH` (by arrival time); every parsed and valid record to the `cran_mirror_logs_clean` topic (Avro, wire format of the Confluent registry) and as Parquet to `/data/clean/cran_mirror_logs/dt=…/hr=…` (by event time); and every rejected line, with a `reject_reason`, as Parquet to `/data/raw/cran_mirror_logs_bad`. A line is rejected when it does not parse (`unparseable`), the status or method is outside the schema (`invalid_status`, `invalid_method`), or the event time is more than 5 minutes after (`future_timestamp`) or more than 7 days before (`stale_timestamp`) the Kafka arrival time (`MAX_FUTURE_SKEW_S` and `MAX_AGE_DAYS`). Files are finalized on checkpoint (every 60 s). `flink-cran-package-downloads-job` (`src/pyflink/cran_package_downloads.py`) reads `cran_mirror_logs_clean` and writes `cran_mirror_package_downloads` (keyed by `package_name`, so all downloads of a package go to the same partition) and the same records as Parquet to `/data/clean/cran_mirror_package_downloads/dt=…/hr=…` (by event time): only requests for a package file (`<name>_<version>.tar.gz|tgz|zip`) are kept, with `package_name`, `package_version`, `artifact_type` (`tar.gz`, `tgz`, `zip`) and `target_system` (`windows` for `/bin/windows` zips, `macos` for `/bin/macosx` tgz, `source` for `.tar.gz` under `/src/contrib` or `/contrib/main`, which are platform independent) extracted from the path. The path, protocol and byte count are dropped, and the status becomes `outcome`: `SUCCESS` below 400, otherwise `FAILURE`. The job fails and restarts until the topic exists, so run `deploy/init.sh` after the first start. `flink-github-events-job` (`src/pyflink/github_events_ingest.py`, profile `github`, parallelism 1) reads `github_repo_updates` and writes: every raw record as text to `/data/raw/github_repo_updates/dt=…/hr=…` (by arrival time); every valid record, with repeated `event.id`s dropped (ids are remembered for `DEDUP_TTL_H`, 48 h; the Kafka sink is at least once, so a job restart can still repeat a record), to the `github_repo_updates_clean` topic (Avro, keyed by `repo_name`) and as Parquet to `/data/clean/github_repo_updates/dt=…/hr=…` (by event time, GitHub's `created_at`); and every rejected record, with a `reject_reason` (`unparseable`, `invalid_timestamp`, `invalid_track`, `stale_timestamp`, `missing_field`; a record is stale when `created_at` is more than `MAX_AGE_DAYS`, 7, before its Kafka arrival time, which drops most of the 90 days of history that the poller's first poll of a timeline returns), as Parquet to `/data/raw/github_repo_updates_bad`. The job also copies the watch-list rows from `github_repo_list` as text to `/data/raw/github_repo_list`.
-- **Spark** 3.5.8 with PySpark, a standalone cluster for the batch layer (image `src/spark/Dockerfile`, shared settings in `src/spark/spark-defaults.conf`). `spark-master` has its UI at `<host>:8090`, which also proxies the worker and application UIs, so the whole cluster can be browsed through that one port. Dev runs one worker, `spark-worker1`, offering 1 core and 1 GB to executors; the `ha` profile adds `spark-worker2` and `spark-worker3`, and stage/prod give each worker 2 cores and 2 GB (`SPARK_WORKER_CORES`, `SPARK_WORKER_MEMORY`). An executor takes 1 core and 1 GB, so a dev worker runs one executor and a stage/prod worker two. An application takes every free core, so applications run one after another. Standalone Spark has no cluster deploy mode for Python, so every job is its own container (profile `spark-jobs`) that runs `spark-submit`, which is the driver, and exits when the job is done; the executors run on the workers. The cluster keeps no state of its own: event logs go to `hdfs://namenode:8020/spark/event-logs`, where the history server (`spark-history`, `<host>:18080`) reads them, and driver logs to `/spark/driver-logs`; both are deleted after 30 days. Executor logs stay in the worker containers (deleted 7 days after the application ends), because standalone Spark cannot ship them. Driver and executors run the same image, so a job can import only what it carries: the Cassandra connector (DataStax 3.5.1, which does not support Spark 4; the reason the cluster is on 3.5), numpy, pandas, pyarrow and the MLflow client (`mlflow-skinny`). `spark-package-daily-downloads` (`src/spark/jobs/package_daily_downloads.py`) reads the Parquet of `/data/clean/cran_mirror_package_downloads` and computes per package and day (UTC) the downloads (successful GET requests), the failed requests, the distinct client IPs of the downloads and the downloads per target system. It writes them to the Cassandra table `cran_analytics.batch_package_daily_downloads` (key `package_name`, newest `day` first) and as Parquet to `/data/batch/package_daily_downloads/dt=…`. Every run recomputes all days, so a run is idempotent and corrects a day that was still filling up at the previous one; files that Flink has not finalized yet are skipped. Its last log line names the workers whose executors took part. Run it with:
+- **Spark** 3.5.8 with PySpark, a standalone cluster for the batch layer (image `src/spark/Dockerfile`, shared settings in `src/spark/spark-defaults.conf`). `spark-master` has its UI at `<host>:8090`, which also proxies the worker and application UIs, so the whole cluster can be browsed through that one port. Dev runs one worker, `spark-worker1`, offering 1 core and 1 GB to executors; the `ha` profile adds `spark-worker2` and `spark-worker3`, and stage/prod give each worker 2 cores and 2 GB (`SPARK_WORKER_CORES`, `SPARK_WORKER_MEMORY`). An executor takes 1 core and 1 GB, so a dev worker runs one executor and a stage/prod worker two. An application takes every free core, so applications run one after another. Standalone Spark has no cluster deploy mode for Python, so every job is its own container (profile `spark-jobs`) that runs `spark-submit`, which is the driver, and exits when the job is done; the executors run on the workers. The cluster keeps no state of its own: event logs go to `hdfs://namenode:8020/spark/event-logs`, where the history server (`spark-history`, `<host>:18080`) reads them, and driver logs to `/spark/driver-logs`; both are deleted after 30 days. Executor logs stay in the worker containers (deleted 7 days after the application ends), because standalone Spark cannot ship them. Driver and executors run the same image, so a job can import only what it carries: the Cassandra connector (DataStax 3.5.1, which does not support Spark 4; the reason the cluster is on 3.5), numpy, pandas, pyarrow, scikit-learn, skops and the MLflow client (`mlflow-skinny`). `spark-package-daily-downloads` (`src/spark/jobs/package_daily_downloads.py`) reads the Parquet of `/data/clean/cran_mirror_package_downloads` and computes per package and day (UTC) the downloads (successful GET requests), the failed requests, the distinct client IPs of the downloads and the downloads per target system. It writes them to the Cassandra table `cran_analytics.batch_package_daily_downloads` (key `package_name`, newest `day` first) and as Parquet to `/data/batch/package_daily_downloads/dt=…`. Every run recomputes all days, so a run is idempotent and corrects a day that was still filling up at the previous one; files that Flink has not finalized yet are skipped. Its last log line names the workers whose executors took part. Run it with:
 
   ```sh
   docker compose --profile spark-jobs run --rm spark-package-daily-downloads
@@ -41,6 +41,13 @@ The stack includes:
 
   The token reaches Airflow as the Variable `github_token` (environment variable `AIRFLOW_VAR_GITHUB_TOKEN`, never stored in the database), from `GITHUB_TOKEN` in the shell or in `poller/.env`, which the `airflow` service also reads (with the build settings of [poller/README.md](poller/README.md)); it is read when the container is created.
 
+- **MLflow** 3.18.0 (`src/mlflow/Dockerfile`), tracking server and model registry, UI at `<host>:5000`. Metadata in Postgres (`mlflow-postgres`, not published), artifacts in `MLFLOW_ARTIFACTS_DIR`, uploaded and downloaded through the server. Jobs use `MLFLOW_TRACKING_URI=http://mlflow:5000`. Allowed Host headers: `mlflow:5000`, `localhost`, `127.0.0.1`, `<BIND_ADDRESS>:5000`. The `mlflow-skinny` client in the Spark image must match the server version. After a deploy, check the wiring with `spark-mlflow-check` (`src/spark/jobs/mlflow_check.py`):
+
+  ```sh
+  curl localhost:5000/health
+  docker compose --profile spark-jobs run --rm spark-mlflow-check
+  ```
+
 - **GitHub poller** (`poller/`, Compose service `github-poller`, profile `github`) polls the GitHub Events API: the timelines of repositories behind CRAN packages (the watch-list) and, only with `GLOBAL_TRACK_ENABLED=true`, the global public feed. It polls the newest complete watch-list in `github_repo_list`, published by the DAG `github_watchlist`: on start it reads the whole topic, and then checks it every minute for a newer build; until there is one it waits. Every new event goes once, as JSON, to the topic `github_repo_updates`, keyed by the repository name (`owner/repo`); the value is `{"fetched_at", "track", "endpoint", "packages", "event"}` with the raw GitHub event in `event`. Delivery is at least once, so consumers deduplicate on `event.id`. The service needs `GITHUB_TOKEN` in the shell or in `poller/.env` (copy `poller/.env.example`; the shell wins); its state (ETags, seen event ids) lives in `POLLER_DATA_DIR`. Details: [poller/README.md](poller/README.md).
 
 The Hadoop image is published only for amd64, so on Apple Silicon it runs under emulation.
@@ -55,29 +62,37 @@ deploy/start_github.sh   # 3. the watch-list DAG, the GitHub poller and its Flin
 
 All three pass extra arguments to `docker compose`, so stage/prod use `--env-file deploy/prod.env` as below.
 
-To wipe the dev environment (containers and all Kafka, HDFS, Cassandra and Airflow data), run `deploy/dev_clean.sh` (`-y` skips the prompt, `--images` also removes the built images). It only touches the dev named volumes, never the stage/prod directories.
+To wipe the dev environment (containers and all Kafka, HDFS, Cassandra, Airflow and MLflow data), run `deploy/dev_clean.sh` (`-y` skips the prompt, `--images` also removes the built images). It only touches the dev named volumes, never the stage/prod directories.
 
-**Stage/prod** (data in `/srv/bigdata/{kafka,hdfs,cassandra,airflow}`; Kafka and Hadoop run as uid 1000, Cassandra as uid 999; the Airflow metadata database's Postgres sets the owner of its directory itself, and Airflow's logs go to HDFS):
+**Stage/prod** (data in `/srv/bigdata/{kafka,hdfs,cassandra,airflow,mlflow}`; Kafka, Hadoop and MLflow run as uid 1000, Cassandra as uid 999; the Postgres of the Airflow and MLflow metadata databases sets the owner of its directory itself, and Airflow's logs go to HDFS):
 
 ```sh
-sudo mkdir -p /srv/bigdata/kafka /srv/bigdata/hdfs/namenode /srv/bigdata/hdfs/datanode{1,2,3} /srv/bigdata/cassandra /srv/bigdata/airflow/postgres
-sudo chown -R 1000:1000 /srv/bigdata/kafka /srv/bigdata/hdfs
+sudo mkdir -p /srv/bigdata/kafka /srv/bigdata/hdfs/namenode /srv/bigdata/hdfs/datanode{1,2,3} /srv/bigdata/cassandra /srv/bigdata/airflow/postgres /srv/bigdata/mlflow/postgres /srv/bigdata/mlflow/artifacts
+sudo chown -R 1000:1000 /srv/bigdata/kafka /srv/bigdata/hdfs /srv/bigdata/mlflow/artifacts
 sudo chown -R 999:999 /srv/bigdata/cassandra
 docker compose --env-file deploy/prod.env --env-file deploy/prod.secrets.env up -d    # or deploy/stage.*
 deploy/init.sh --env-file deploy/prod.env
 ```
 
-The Airflow passwords and key in `docker-compose.yml` default to dev values. On stage/prod, put real ones in `deploy/prod.secrets.env` (or `stage.secrets.env`), which git ignores, and pass it as a second `--env-file` to every `up`:
+The Airflow and MLflow passwords and key in `docker-compose.yml` default to dev values. On stage/prod, put real ones in `deploy/prod.secrets.env` (or `stage.secrets.env`), which git ignores, and pass it as a second `--env-file` to every `up`:
 
 ```sh
 cat > deploy/prod.secrets.env <<EOF
 AIRFLOW_ADMIN_PASSWORD=$(openssl rand -hex 16)
 AIRFLOW_DB_PASSWORD=$(openssl rand -hex 16)
 AIRFLOW_FERNET_KEY=$(python3 -c 'import base64, os; print(base64.urlsafe_b64encode(os.urandom(32)).decode())')
+MLFLOW_DB_PASSWORD=$(openssl rand -hex 16)
 EOF
 ```
 
-Set them before the first start: Postgres takes `AIRFLOW_DB_PASSWORD` only when it initializes its data directory, and connection passwords saved in the UI become unreadable if `AIRFLOW_FERNET_KEY` changes later. The admin password is also set only when the user is first created; change it afterwards in the UI.
+Set them before the first start: Postgres takes `AIRFLOW_DB_PASSWORD` and `MLFLOW_DB_PASSWORD` only when it initializes its data directory, and connection passwords saved in the UI become unreadable if `AIRFLOW_FERNET_KEY` changes later. The admin password is also set only when the user is first created; change it afterwards in the UI.
+
+Back up MLflow (database and artifacts):
+
+```sh
+docker compose --env-file deploy/prod.env exec -T mlflow-postgres pg_dump -U mlflow mlflow > mlflow-db-$(date +%F).sql
+sudo tar czf mlflow-artifacts-$(date +%F).tgz -C /srv/bigdata/mlflow artifacts
+```
 
 GitHub watch-list, poller and its Flink job (need the topics and schemas from `deploy/init.sh`, and `poller/.env` with the token of the machine account; Airflow reads it when its container is created, so create the file before the `up` above or recreate `airflow` afterwards):
 
@@ -97,7 +112,7 @@ The first full build looks up about 2,800 accounts and so may need several tries
 
 In dev the log generator starts before its topic exists and buffers events until `deploy/init.sh` creates it.
 
-Useful checks: `deploy/inspect.sh` prints an overview of the running stack (HDFS datanodes and directory tree, Kafka topics with message counts, the Flink consumer group lag and Flink job state, the Spark workers and last applications, Airflow component health, DAGs and import errors). It is read-only and takes the same `--env-file` arguments as the init scripts. Individual commands:
+Useful checks: `deploy/inspect.sh` prints an overview of the running stack (HDFS datanodes and directory tree, Kafka topics with message counts, the Flink consumer group lag and Flink job state, the Spark workers and last applications, Airflow component health, DAGs and import errors, MLflow experiments and registered models). It is read-only and takes the same `--env-file` arguments as the init scripts. Individual commands:
 
 ```sh
 docker compose exec namenode hdfs dfs -ls -R /data
@@ -117,7 +132,10 @@ docker compose exec airflow airflow dags list-import-errors
 | `AIRFLOW_ADMIN_USER`, `AIRFLOW_ADMIN_PASSWORD` | `airflow`, `airflow` | Airflow UI admin, created on first start |
 | `AIRFLOW_DB_PASSWORD` | `airflow` | Password of the Airflow metadata database |
 | `AIRFLOW_FERNET_KEY` | empty (no encryption) | Encryption key for connection passwords stored in the database |
-| `BIND_ADDRESS` | `127.0.0.1` | Host interface for published ports (9092, 9042, 9870, 8081, 8085, 8080, 8090, 18080) |
+| `MLFLOW_POSTGRES_DIR` | `mlflow-postgres` volume | MLflow metadata database path |
+| `MLFLOW_ARTIFACTS_DIR` | `mlflow-artifacts` volume | MLflow artifact store path |
+| `MLFLOW_DB_PASSWORD` | `mlflow` | Password of the MLflow metadata database |
+| `BIND_ADDRESS` | `127.0.0.1` | Host interface for published ports (9092, 9042, 9870, 8081, 8085, 8080, 8090, 18080, 5000) |
 | `KAFKA_EXTERNAL_HOST` | `localhost` | Host advertised to clients outside Docker |
 | `POLLER_DATA_DIR` | `poller-data` volume | GitHub poller state and logs |
 | `POLLER_WATCHLIST_MAX_OWNERS` | `100` (stage/prod: `0`) | Size of the watch-list built by the DAG `github_watchlist`: the tier-1 organisations plus this many other owners; `0` keeps all |
