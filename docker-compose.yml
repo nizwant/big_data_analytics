@@ -25,6 +25,8 @@ x-flink: &flink
       state.checkpoints.dir: hdfs://namenode:8020/flink/checkpoints
       # Client-side HDFS setting; keep in sync with dfs.replication in x-hadoop-config.
       flink.hadoop.dfs.replication: ${HDFS_REPLICATION:-1}
+    # Kafka for the jobs (src/pyflink/*.py): every broker, so a job starts with one node down.
+    KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:19092}
 
 # Settings shared by all Spark containers are in src/spark/spark-defaults.conf (baked into
 # the image); only the ones that differ between dev and stage/prod are set here.
@@ -42,36 +44,82 @@ x-spark: &spark
     # since spark-defaults.conf cannot read variables. Executors get it from the driver.
     SPARK_SUBMIT_OPTS: -Dspark.hadoop.dfs.replication=${HDFS_REPLICATION:-1}
 
+# Settings of every Kafka node. Dev runs one node, `kafka`; the `ha` profile adds `kafka2` and
+# `kafka3`, which makes three nodes that are all broker and KRaft controller (a majority of two
+# keeps the cluster working). What changes with the node count is set in the env file:
+#   KAFKA_QUORUM_VOTERS      1@kafka:9093 | 1@kafka:9093,2@kafka2:9093,3@kafka3:9093
+#   KAFKA_REPLICATION_FACTOR 1 | 3   replicas of every topic, also the internal ones
+#   KAFKA_MIN_ISR            1 | 2   replicas that must have a write before it is acknowledged
+#   KAFKA_BOOTSTRAP_SERVERS  kafka:19092 | kafka:19092,kafka2:19092,kafka3:19092   (clients in Docker)
+# The voters are fixed when the data directories are formatted, so a single node cannot be
+# turned into three: start the `ha` profile with empty Kafka data directories.
+x-kafka: &kafka
+  image: apache/kafka:4.3.2
+  restart: unless-stopped
+  environment: &kafka-env
+    CLUSTER_ID: big-data-analytics-01
+    KAFKA_PROCESS_ROLES: broker,controller
+    # Inside a container every node listens on the same ports; only the published port and the
+    # advertised EXTERNAL address (below, for clients outside Docker) differ.
+    KAFKA_LISTENERS: INTERNAL://:19092,EXTERNAL://:9092,CONTROLLER://:9093
+    KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT
+    KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+    KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+    KAFKA_CONTROLLER_QUORUM_VOTERS: ${KAFKA_QUORUM_VOTERS:-1@kafka:9093}
+    KAFKA_HEAP_OPTS: -Xms256m -Xmx512m
+    KAFKA_LOG_DIRS: /var/lib/kafka/data
+    KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+    # Defaults for topics created without options, and the internal topics (consumer offsets,
+    # transactions). deploy/kafka_init.sh reads KAFKA_DEFAULT_REPLICATION_FACTOR from here.
+    KAFKA_DEFAULT_REPLICATION_FACTOR: ${KAFKA_REPLICATION_FACTOR:-1}
+    KAFKA_MIN_INSYNC_REPLICAS: ${KAFKA_MIN_ISR:-1}
+    KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: ${KAFKA_REPLICATION_FACTOR:-1}
+    KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: ${KAFKA_REPLICATION_FACTOR:-1}
+    KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: ${KAFKA_MIN_ISR:-1}
+  healthcheck:
+    # Healthy once the node answers, which needs a controller quorum: in the `ha` profile
+    # at least two of the three nodes are up.
+    test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:19092 --list >/dev/null"]
+    interval: 10s
+    timeout: 10s
+    retries: 10
+    start_period: 20s
+
 services:
   kafka:
-    image: apache/kafka:4.3.2
-    restart: unless-stopped
+    <<: *kafka
     ports:
       - "${BIND_ADDRESS:-127.0.0.1}:9092:9092"
     environment:
-      CLUSTER_ID: big-data-analytics-01
+      <<: *kafka-env
       KAFKA_NODE_ID: 1
-      KAFKA_PROCESS_ROLES: broker,controller
-      KAFKA_LISTENERS: INTERNAL://:19092,EXTERNAL://:9092,CONTROLLER://:9093
       KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:19092,EXTERNAL://${KAFKA_EXTERNAL_HOST:-localhost}:9092
-      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT
-      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
-      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
-      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
-      KAFKA_HEAP_OPTS: -Xms256m -Xmx512m
-      KAFKA_LOG_DIRS: /var/lib/kafka/data
-      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
-      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
-      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
-      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
     volumes:
       - ${KAFKA_DATA_DIR:-kafka-data}:/var/lib/kafka/data
-    healthcheck:
-      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --list >/dev/null"]
-      interval: 10s
-      timeout: 10s
-      retries: 10
-      start_period: 20s
+
+  kafka2:
+    <<: *kafka
+    profiles: [ha]
+    ports:
+      - "${BIND_ADDRESS:-127.0.0.1}:9094:9092"
+    environment:
+      <<: *kafka-env
+      KAFKA_NODE_ID: 2
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka2:19092,EXTERNAL://${KAFKA_EXTERNAL_HOST:-localhost}:9094
+    volumes:
+      - ${KAFKA2_DATA_DIR:-kafka2-data}:/var/lib/kafka/data
+
+  kafka3:
+    <<: *kafka
+    profiles: [ha]
+    ports:
+      - "${BIND_ADDRESS:-127.0.0.1}:9095:9092"
+    environment:
+      <<: *kafka-env
+      KAFKA_NODE_ID: 3
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka3:19092,EXTERNAL://${KAFKA_EXTERNAL_HOST:-localhost}:9095
+    volumes:
+      - ${KAFKA3_DATA_DIR:-kafka3-data}:/var/lib/kafka/data
 
   # Schemas are stored in the Kafka topic _schemas (created by deploy/kafka_init.sh),
   # so they persist with the Kafka data and survive restarts.
@@ -87,9 +135,9 @@ services:
     environment:
       SCHEMA_REGISTRY_HOST_NAME: schema-registry
       SCHEMA_REGISTRY_LISTENERS: http://0.0.0.0:8081
-      SCHEMA_REGISTRY_KAFKASTORE_BOOTSTRAP_SERVERS: kafka:19092
+      SCHEMA_REGISTRY_KAFKASTORE_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:19092}
       SCHEMA_REGISTRY_KAFKASTORE_TOPIC: _schemas
-      SCHEMA_REGISTRY_KAFKASTORE_TOPIC_REPLICATION_FACTOR: 1
+      SCHEMA_REGISTRY_KAFKASTORE_TOPIC_REPLICATION_FACTOR: ${KAFKA_REPLICATION_FACTOR:-1}
       SCHEMA_REGISTRY_HEAP_OPTS: -Xms128m -Xmx384m
     healthcheck:
       # The image has python3 but no curl.
@@ -349,8 +397,8 @@ services:
         condition: service_healthy
 
   # Dev: 30 days of synthetic history from example_data (src/spark/jobs/backfill_cran_logs.py).
-  #   docker compose --profile spark-jobs run --rm spark-backfill-cran-logs
-  spark-backfill-cran-logs:
+  #   docker compose --profile spark-jobs run --rm dev-spark-backfill-cran-logs
+  dev-spark-backfill-cran-logs:
     <<: *spark
     profiles: [spark-jobs]
     restart: "no"
@@ -500,7 +548,7 @@ services:
       # WebHDFS of the NameNode, for the task logs and for DAGs (WebHDFSHook).
       AIRFLOW_CONN_WEBHDFS_DEFAULT: webhdfs://airflow@namenode:9870
       # Kafka for the DAGs, read from the environment like in the Flink jobs.
-      KAFKA_BOOTSTRAP_SERVERS: kafka:19092
+      KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:19092}
       # GITHUB_TOKEN of the host shell (e.g. direnv), if any; see command. Not a bare `GITHUB_TOKEN:`
       # passthrough, which would unset the poller/.env value whenever the shell has none.
       GITHUB_TOKEN_FROM_SHELL: ${GITHUB_TOKEN:-}
@@ -574,7 +622,7 @@ services:
       kafka:
         condition: service_healthy
     environment:
-      KAFKA_BOOTSTRAP_SERVERS: kafka:19092
+      KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:19092}
       KAFKA_TOPIC: cran_mirror_logs
     volumes:
       - ./example_data:/data:ro
@@ -601,7 +649,7 @@ services:
       - path: ./poller/.env
         required: false
     environment:
-      KAFKA_BOOTSTRAP_SERVERS: kafka:19092
+      KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:19092}
       KAFKA_TOPIC: github_repo_updates
       # Not a bare `GITHUB_TOKEN:` passthrough, which would unset the poller/.env value whenever
       # the shell has none; see entrypoint.
@@ -621,8 +669,36 @@ services:
       retries: 3
       start_period: 120s
 
+  # One HTTP port for an uptime monitor (Uptime Kuma): GET /health is 200 "OK"/"WARN" or 503 "FAIL"
+  # for Kafka, Registry, HDFS, Flink, Spark, Cassandra, Airflow and MLflow; /health/data checks that
+  # the topics still grow. Read-only, no volume and no secrets; see src/healthcheck/health.py.
+  # Not started in tests of single services: it reports every service that is down.
+  health:
+    build: ./src/healthcheck
+    image: bigdata/health
+    restart: unless-stopped
+    ports:
+      - "${BIND_ADDRESS:-127.0.0.1}:8099:8099"
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:19092}
+      HEALTH_EXPECT_BROKERS: ${HEALTH_EXPECT_BROKERS:-1}
+      HEALTH_MIN_ISR: ${KAFKA_MIN_ISR:-1}
+      HEALTH_EXPECT_DATANODES: ${HEALTH_EXPECT_DATANODES:-1}
+      HEALTH_EXPECT_SPARK_WORKERS: ${HEALTH_EXPECT_SPARK_WORKERS:-1}
+      HEALTH_EXPECT_FLINK_JOBS: ${HEALTH_EXPECT_FLINK_JOBS:-3}
+      # Checks of services or topics that are not running here, e.g. before start_github.sh:
+      # HEALTH_SKIP=topic-github_repo_updates,topic-github_repo_updates_clean
+      HEALTH_SKIP: ${HEALTH_SKIP:-}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8099/live', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
 volumes:
   kafka-data:
+  kafka2-data:
+  kafka3-data:
   hdfs-namenode:
   hdfs-datanode1:
   hdfs-datanode2:

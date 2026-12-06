@@ -59,6 +59,21 @@ Environment variables or `.env` (all settings: `.env.example`).
 - any other owner → `/repos/{owner}/{repo}/events` per repo;
 - tier 1: the `cran` mirror and a hand-picked list of R organisations (`TIER1_ORGS`, no formal rule); tier 2: the rest.
 
+### The `cran` organisation is not upstream
+
+`github.com/cran` is CRAN's own publication mirror: one read-only repository per package, which is
+pushed after a version has been accepted by CRAN. An event on `cran/<package>` (a `ReleaseEvent`, a
+`PushEvent`, a tag) therefore says when CRAN published the version, not when the developers released
+it, and it never comes before the first downloads of that version from the mirror. Keep these events out
+of every analysis of upstream releases, in particular the lag between a release and its downloads, and
+do not mix the two sources in one series.
+
+- They are still polled (tier 1) and stored: the CRAN publication time is useful on its own.
+- The clean topic has no source column. Tell them apart by `repo_name` (`cran/…`), which is `event.repo.name`
+  in the raw JSON; `packages` holds the package name for these repositories too.
+- Measured on the dev stack (the raw topic after the first poll, which includes the timelines' history),
+  11 of 136 `ReleaseEvent`s were from `cran/*`.
+
 Account types are cached in `DATA_DIR/account_types.csv`, so an interrupted build resumes; the build
 stops while fewer than 1,000 requests of the hourly quota are left, for the poller. The DAG
 `github_watchlist` keeps that file in HDFS (`/data/ref/github_account_types/account_types.csv`) and builds

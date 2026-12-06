@@ -17,6 +17,7 @@ import json
 import os
 
 from pyflink.table import EnvironmentSettings, TableEnvironment
+from kafka_options import sink_options, source_options
 
 BOOTSTRAP_SERVERS = os.environ.get("KAFKA_BOOTSTRAP_SERVERS", "kafka:19092")
 SOURCE_TOPIC = os.environ.get("KAFKA_SOURCE_TOPIC", "cran_mirror_logs_clean")
@@ -101,6 +102,7 @@ def main() -> None:
             'connector' = 'kafka',
             'topic' = '{SOURCE_TOPIC}',
             'properties.bootstrap.servers' = '{BOOTSTRAP_SERVERS}',
+            {source_options("flink-cran-package-downloads")}
             'properties.group.id' = '{CONSUMER_GROUP}',
             'properties.auto.offset.reset' = 'earliest',
             'scan.startup.mode' = 'group-offsets',{avro_options(SOURCE_TOPIC, source_schema)}
@@ -115,6 +117,7 @@ def main() -> None:
             'connector' = 'kafka',
             'topic' = '{SINK_TOPIC}',
             'properties.bootstrap.servers' = '{BOOTSTRAP_SERVERS}',
+            {sink_options("flink-cran-package-downloads-sink")}
             'key.format' = 'raw',
             'key.fields' = 'package_name',
             'value.fields-include' = 'ALL',{avro_options(SINK_TOPIC, sink_schema)}

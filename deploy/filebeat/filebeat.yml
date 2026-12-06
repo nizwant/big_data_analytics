@@ -1,0 +1,75 @@
+# Filebeat on the CRAN mirror: ships every line of the web server access log, unchanged, to the
+# Kafka topic cran_mirror_logs (the input of src/pyflink/cran_logs_ingest.py).
+# Install and test: deploy/filebeat/README.md.
+#
+# Settings come from the environment (the systemd unit or `docker run -e`):
+#   CRAN_LOG_PATH   required   the current access log, e.g. /var/log/apache2/access.log
+#   KAFKA_HOSTS     required   every broker, comma separated, as published on the VM of the
+#                              environment (KAFKA_EXTERNAL_HOST of deploy/prod.env; ports 9092, 9094
+#                              and 9095 with the ha profile), e.g.
+#                              10.0.10.110:9092,10.0.10.110:9094,10.0.10.110:9095
+
+filebeat.inputs:
+  - type: filestream
+    id: cran-mirror-access-log
+    paths:
+      - ${CRAN_LOG_PATH}
+    # Only the current file. Rotated files (access.log.1, *.gz) are never matched, so history is
+    # not shipped twice; old logs are loaded by the Spark backfill, not by Filebeat.
+    # On the first start of Filebeat, lines already in the file are skipped and only new ones are
+    # shipped; a file that appears later (after rotation, or while Filebeat was stopped) is read
+    # from its first line. Remove this line to ship the whole current file instead (lines older
+    # than 7 days then end up in /data/raw/cran_mirror_logs_bad as stale_timestamp).
+    ignore_inactive: since_first_start
+
+output.kafka:
+  # Not written as ["${KAFKA_HOSTS}"]: that is one element, and a comma separated list in it is
+  # rejected. Unquoted, the variable is split at the commas into one host each. With every broker
+  # listed, Filebeat starts and reconnects while one of them is down.
+  hosts: ${KAFKA_HOSTS}
+  topic: cran_mirror_logs
+  # Kafka 4.x brokers need at least 2.1.0; Filebeat's default (1.0.0) is refused.
+  version: 2.1.0
+  client_id: filebeat-cran-mirror
+  # The message is the raw log line and nothing else: the Flink job parses the line itself.
+  # Without this codec Filebeat sends a JSON event and every record is rejected as unparseable.
+  codec.format:
+    string: "%{[message]}"
+  # No key: the ingest job does not depend on the order of lines across partitions.
+  partition.round_robin:
+    reachable_only: false
+  # Wait for all in-sync replicas (-1); the topic has 3 replicas and needs 2 in sync (min.insync.replicas),
+  # so a write is acknowledged only when it is on two brokers. Equal to 1 on a single node (dev).
+  required_acks: -1
+  compression: gzip
+  # Keep retrying while Kafka is down (the default drops events after 3 tries).
+  max_retries: -1
+  # Under the broker's 1 MB limit.
+  max_message_bytes: 1000000
+  timeout: 30s
+
+# A disk queue would survive a Filebeat restart while Kafka is unreachable; the log file itself
+# is the buffer here (the offset is only advanced after Kafka acknowledges), so memory is enough.
+queue.mem:
+  events: 4096
+  flush.min_events: 512
+  flush.timeout: 1s
+
+# Not Elasticsearch: no index templates, no dashboards.
+setup.template.enabled: false
+setup.ilm.enabled: false
+
+logging.level: info
+logging.to_files: true
+logging.files:
+  path: /var/log/filebeat
+  name: filebeat
+  keepfiles: 7
+# Counters (events published, acknowledged, failed) in the log every 30 s.
+logging.metrics.enabled: true
+logging.metrics.period: 30s
+
+# HTTP endpoint for health checks, local only: curl localhost:5066/stats
+http.enabled: true
+http.host: localhost
+http.port: 5066

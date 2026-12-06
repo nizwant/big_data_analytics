@@ -1,0 +1,142 @@
+# Deploying to a stage or prod VM
+
+Everything runs from this repository with Docker Compose; stage and prod differ only in their env
+file (`deploy/stage.env`: 10.0.10.111, `deploy/prod.env`: 10.0.10.110). Do stage first. The commands
+are for the user `bigdata` on the VM, in the checkout of the repository. In the commands below
+`E` holds the two env files; every `docker compose` and `deploy/*.sh` call needs them, also the
+read-only ones:
+
+```sh
+E="--env-file deploy/prod.env --env-file deploy/prod.secrets.env"     # stage: stage.env, stage.secrets.env
+```
+
+## 1. Once per VM
+
+**Docker.** Run `deploy/vm_setup_docker.sh` (Docker Engine and the Compose plugin from Docker's apt
+repository), then log out and in again so the `docker` group applies, and restart Docker so the log
+limit in `/etc/docker/daemon.json` is used: `sudo systemctl restart docker`.
+
+**Check Compose before trusting it.** Compose 5.5.0 replaced every container on each `docker compose up -d`,
+even with nothing changed, which restarts Kafka and HDFS whenever `up.sh` or `start_github.sh` runs again.
+Run the same file twice; the second run must say `Running`, not `Recreated`:
+
+```sh
+mkdir /tmp/ct && cd /tmp/ct && printf 'services:\n  a:\n    image: busybox\n    command: ["sleep","infinity"]\n' > docker-compose.yml
+docker compose up -d && docker compose up -d; docker compose down; cd ~ && rm -r /tmp/ct
+docker compose version        # at least 2.24 is needed by docker-compose.yml
+```
+
+If it says `Recreated`, install an older 2.x plugin, hold it (`sudo apt-mark hold docker-compose-plugin`)
+and check again; until then re-run nothing with `up` on a running stack without `--no-recreate`.
+
+**Kernel setting for Cassandra:** run `deploy/vm_setup_cassandra.sh` (sets `vm.max_map_count`).
+
+**Firewall.** `deploy/vm_setup_ufw.sh` allows incoming traffic only on `et1` from 10.0.10.0/24. Before
+running it, make sure your SSH path to the VM (the bastion) arrives on that interface; otherwise
+`ufw enable` cuts your own session. Docker-published ports bypass `ufw`, so what keeps the services
+private is `BIND_ADDRESS` in the env file (they listen on the VM's address only).
+
+## 2. Code, disks and secrets
+
+```sh
+git clone git@github.com:nizwant/big_data_analytics.git && cd big_data_analytics    # a deploy key on the VM, or HTTPS
+git checkout <branch>                                    # the branch you deploy
+
+# SSD (/var/lib is on the system SSD): Kafka, Cassandra, NameNode metadata, Postgres. HDD (/srv/bigdata): DataNode blocks etc.
+df -h /var/lib /srv/bigdata                              # check which disk each is on
+sudo mkdir -p /var/lib/bigdata/kafka /var/lib/bigdata/kafka2 /var/lib/bigdata/kafka3 /var/lib/bigdata/airflow/postgres /var/lib/bigdata/mlflow/postgres /var/lib/bigdata/cassandra /var/lib/bigdata/hdfs/namenode
+sudo mkdir -p /srv/bigdata/hdfs/datanode{1,2,3} /srv/bigdata/mlflow/artifacts /srv/bigdata/poller
+sudo chown -R 1000:1000 /var/lib/bigdata/kafka /var/lib/bigdata/kafka2 /var/lib/bigdata/kafka3 /var/lib/bigdata/hdfs /srv/bigdata/hdfs /srv/bigdata/mlflow/artifacts /srv/bigdata/poller
+sudo chown -R 999:999 /var/lib/bigdata/cassandra         # the Postgres directories set their owner themselves
+
+# Secrets: before the first start (Postgres takes its password only when it first initializes its directory)
+cat > deploy/prod.secrets.env <<EOF
+AIRFLOW_ADMIN_PASSWORD=$(openssl rand -hex 16)
+AIRFLOW_DB_PASSWORD=$(openssl rand -hex 16)
+AIRFLOW_FERNET_KEY=$(python3 -c 'import base64, os; print(base64.urlsafe_b64encode(os.urandom(32)).decode())')
+MLFLOW_DB_PASSWORD=$(openssl rand -hex 16)
+EOF
+chmod 600 deploy/prod.secrets.env
+
+# GitHub token (fine-grained, public repositories read-only), read when the airflow and poller containers are created
+cp poller/.env.example poller/.env && chmod 600 poller/.env && nano poller/.env          # set GITHUB_TOKEN=
+```
+
+Kafka runs as three nodes (profile `ha`, set in the env file). A cluster that was ever started with one
+node cannot become three: the data directories must be empty on the first start.
+
+## 3. Start the stack
+
+```sh
+deploy/up.sh $E        # build, start everything, then create topics (RF 3), Avro schemas, HDFS directories, Cassandra tables
+```
+
+The first start takes several minutes (images are built; the Flink jobs restart until the init script has
+created the topics). Check:
+
+```sh
+docker compose $E ps                                                         # all Up / healthy
+docker compose $E exec kafka /opt/kafka/bin/kafka-metadata-quorum.sh --bootstrap-server kafka:19092 describe --status | grep -E "LeaderId|CurrentVoters"   # 3 voters
+docker compose $E exec kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --describe --topic cran_mirror_logs   # RF 3, min.insync.replicas=2
+deploy/inspect.sh $E                                                         # HDFS (3 DataNodes), Kafka offsets and lag, Flink jobs, Spark, Airflow, MLflow
+```
+
+Do **not** run `deploy/dev_start_logs.sh` on stage or prod: it is the fake log generator for dev.
+
+### Uptime Kuma
+
+The `health` service (started with the stack) answers on port 8099 of the VM, on `BIND_ADDRESS` like the other
+ports; it needs no login and only reads status pages. Add monitors of type "HTTP(s)" in Uptime Kuma:
+
+| URL | Meaning |
+|---|---|
+| `http://10.0.10.110:8099/health` | 503 when Kafka, Registry, HDFS, Flink, Spark, Cassandra, Airflow or MLflow is down. A missing broker or DataNode answers 200 `WARN`. |
+| `http://10.0.10.110:8099/health?strict=1` | The same, but 503 also on `WARN`: alerts when something is degraded. |
+| `http://10.0.10.110:8099/health/data` | 503 when a topic's offset has not grown for 10-30 minutes (see `HEALTH_TOPICS` in `src/healthcheck/health.py`): the data stopped, even though everything is up. |
+
+`/health/<name>` checks one thing (`kafka`, `hdfs`, `topic-cran_mirror_logs`, ...), `/status` gives all details as JSON.
+Before `deploy/start_github.sh` the GitHub topics do not grow, so the data check fails; skip them until then with
+`HEALTH_SKIP=topic-github_repo_updates,topic-github_repo_updates_clean` in the env file and
+`docker compose $E up -d --no-deps health`. The service itself is only a window onto the other services: if
+it is down, the monitor sees no answer, which Uptime Kuma also reports.
+
+## 4. GitHub data
+
+```sh
+deploy/start_github.sh $E     # unpauses and triggers the watch-list DAG, starts the poller and its Flink job
+```
+
+The first watch-list build makes about 2,800 GitHub requests and may need several tries an hour apart (see the
+main README); the poller starts polling once a build has been published.
+
+## 5. Mirror logs (Filebeat on the mirror)
+
+On the CRAN mirror, not on the VM: [filebeat/README.md](filebeat/README.md). It needs the three Kafka ports of the
+VM reachable from the mirror (`10.0.10.110:9092,9094,9095`), the log in Apache common format with `+0000` times, and
+the path of the current access log.
+
+## 6. First day
+
+```sh
+deploy/inspect.sh $E                                   # offsets grow; consumer lag near 0; Flink jobs RUNNING; no failed checkpoints
+docker compose $E exec namenode hdfs dfs -ls /data/raw/cran_mirror_logs /data/raw/cran_mirror_logs_bad
+docker compose $E exec namenode hdfs dfs -count -h /data/raw /data/clean      # file count: about 19,000 new files a day
+```
+
+A growing `/data/raw/cran_mirror_logs_bad` (look at `reject_reason` in its Parquet files) means the log format is not what the parser expects.
+
+## Changing a running stack
+
+Pull, then touch only what changed (this Compose version recreates everything it is given, so name services):
+
+```sh
+git pull
+docker compose $E build <service>                      # only if its image or source changed
+docker compose $E up -d --no-deps <service>            # recreates just that service
+docker compose $E up -d --no-recreate <new-service>    # a new service, nothing else touched
+```
+
+Changes to a topic's Avro schema or to a Flink job need the job container recreated (`up -d --no-deps flink-…-job`):
+the container resubmits the job, but the old copy keeps running in the cluster, so cancel it first in the Flink UI
+(`<host>:8081`) or both run side by side. New Cassandra columns need an `ALTER TABLE … ADD IF NOT EXISTS` in
+`deploy/cassandra_init.sh`, then `deploy/cassandra_init.sh $E`.

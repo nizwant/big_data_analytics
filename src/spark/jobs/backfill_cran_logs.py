@@ -4,7 +4,7 @@
 - Dev (--replicate-days N): replays the sessions of a local sample into every hour of the
   last N days, with new client addresses per hour. Synthetic; never into the real clean zone.
 
-Run (dev): docker compose --profile spark-jobs run --rm spark-backfill-cran-logs
+Run (dev): docker compose --profile spark-jobs run --rm dev-spark-backfill-cran-logs
 """
 
 import argparse

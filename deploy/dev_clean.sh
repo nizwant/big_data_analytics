@@ -2,7 +2,7 @@
 # Wipes the dev environment: stops and removes all containers and deletes all
 # data volumes (Kafka, HDFS, Cassandra, Airflow metadata and logs, MLflow runs, models and artifacts, GitHub poller state), including stale volumes from services
 # that no longer exist in docker-compose.yml. Dev only: it uses the default
-# named volumes and never touches the /srv/bigdata directories of stage/prod.
+# named volumes and never touches the /var/lib/bigdata and /srv/bigdata directories of stage/prod.
 # Afterwards, start fresh with:
 #   docker compose --profile dev up -d --build && deploy/init.sh
 #
