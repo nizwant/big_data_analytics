@@ -375,6 +375,25 @@ services:
       cassandra:
         condition: service_healthy
 
+  # Daily downloads per client location and network (src/spark/jobs/geo_daily_downloads.py), from
+  # the GeoIP snapshot that the Airflow DAG geoip_refresh loads into HDFS /data/ref/geoip:
+  #   docker compose --profile spark-jobs run --rm spark-geo-daily-downloads
+  # Pin a snapshot with -e GEOIP_MONTH=YYYY-MM.
+  spark-geo-daily-downloads:
+    <<: *spark
+    profiles: [spark-jobs]
+    restart: "no"
+    command: ["/opt/spark/bin/spark-submit", "/opt/jobs/geo_daily_downloads.py"]
+    depends_on:
+      spark-worker1:
+        condition: service_healthy
+      namenode:
+        condition: service_healthy
+      datanode1:
+        condition: service_healthy
+      cassandra:
+        condition: service_healthy
+
   # MLflow smoke test from the Spark image (src/spark/jobs/mlflow_check.py). Plain Python, no
   # Spark, so it only needs the server. Run it after each deploy:
   #   docker compose --profile spark-jobs run --rm spark-mlflow-check

@@ -33,5 +33,38 @@ done
   PRIMARY KEY ((package_name), day)
 ) WITH CLUSTERING ORDER BY (day DESC);"
 
+# Filled by the Spark job src/spark/jobs/geo_daily_downloads.py, which truncates and rewrites
+# them on every run. One partition per day; unknown locations are country 'ZZ', region and
+# city '', ASN 0. Country totals of a day:
+#   SELECT country_iso, sum(downloads) FROM batch_location_daily_downloads
+#   WHERE day = '2026-12-06' GROUP BY country_iso;
+"${CQLSH[@]}" -e "CREATE TABLE IF NOT EXISTS $KEYSPACE.batch_location_daily_downloads (
+  day date,
+  country_iso text,
+  region text,
+  city text,
+  country_name text,
+  latitude double,
+  longitude double,
+  downloads bigint,
+  unique_ips bigint,
+  failed_requests bigint,
+  geoip_db text,
+  computed_at timestamp,
+  PRIMARY KEY ((day), country_iso, region, city)
+);"
+
+"${CQLSH[@]}" -e "CREATE TABLE IF NOT EXISTS $KEYSPACE.batch_network_daily_downloads (
+  day date,
+  asn bigint,
+  as_org text,
+  downloads bigint,
+  unique_ips bigint,
+  failed_requests bigint,
+  geoip_db text,
+  computed_at timestamp,
+  PRIMARY KEY ((day), asn)
+);"
+
 "${CQLSH[@]}" -e "describe keyspaces"
 "${CQLSH[@]}" -e "SELECT table_name FROM system_schema.tables WHERE keyspace_name = '$KEYSPACE';"
