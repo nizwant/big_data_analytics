@@ -35,34 +35,12 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from airflow.sdk import Param, Variable, dag, get_current_context, task
+from webhdfs_io import get_file, hdfs_client, put_bytes
 
 log = logging.getLogger(__name__)
 
 RAW_DIR = "/data/raw/crantogit"
 ACCOUNT_CACHE = "/data/ref/github_account_types/account_types.csv"
-
-
-def _hdfs():
-    from airflow.providers.apache.hdfs.hooks.webhdfs import WebHDFSHook
-
-    return WebHDFSHook().get_conn()
-
-
-def _put(client, data: bytes, path: str) -> None:
-    """Write next to `path`, then rename over it, so no reader sees a half-written file."""
-    client.makedirs(path.rsplit("/", 1)[0])
-    client.write(path + ".tmp", data=data, overwrite=True)
-    client.delete(path)  # WebHDFS cannot rename over an existing file
-    client.rename(path + ".tmp", path)
-
-
-def _get(client, path: str, local: Path) -> bool:
-    """Download `path` (or what an interrupted _put left in path.tmp); False if neither exists."""
-    for candidate in (path, path + ".tmp"):
-        if client.status(candidate, strict=False):
-            client.download(candidate, str(local), overwrite=True)
-            return True
-    return False
 
 
 @dag(
@@ -88,7 +66,7 @@ def github_watchlist():
 
         day = get_current_context()["dag_run"].run_after.astimezone(timezone.utc).strftime("%Y-%m-%d")
         path = f"{RAW_DIR}/dt={day}/crantogit.csv"
-        client = _hdfs()
+        client = hdfs_client()
         if client.status(path, strict=False):
             log.info("%s exists, building from it", path)
             return path
@@ -100,7 +78,7 @@ def github_watchlist():
             data = resp.content
         else:
             data = Path(source).read_bytes()
-        _put(client, data, path)
+        put_bytes(client, data, path)
         log.info("%s: %d bytes from %s", path, len(data), source)
         return path
 
@@ -120,7 +98,7 @@ def github_watchlist():
                 "container (docker compose up -d airflow); it reaches the DAG as the Variable github_token."
             )
         force = bool(get_current_context()["params"].get("force"))
-        client = _hdfs()
+        client = hdfs_client()
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
             client.download(crantogit_path, str(tmp / "crantogit.csv"))
@@ -139,7 +117,7 @@ def github_watchlist():
             if not cfg.kafka_bootstrap_servers:
                 raise RuntimeError("KAFKA_BOOTSTRAP_SERVERS is not set: the watch-list would not be published")
             cache = account_cache_path(cfg)
-            if _get(client, ACCOUNT_CACHE, cache):
+            if get_file(client, ACCOUNT_CACHE, cache):
                 log.info("account types from %s", ACCOUNT_CACHE)
             previous = read_latest_snapshot(cfg.kafka_bootstrap_servers, cfg.watchlist_topic)
             log.info(
@@ -151,7 +129,7 @@ def github_watchlist():
                 lines = asyncio.run(build(cfg, previous=previous, force=force))
             finally:
                 if cache.exists():  # also after an early stop, so the next try continues from here
-                    _put(client, cache.read_bytes(), ACCOUNT_CACHE)
+                    put_bytes(client, cache.read_bytes(), ACCOUNT_CACHE)
         for line in lines:
             log.info("%s", line)
         return lines
