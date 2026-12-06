@@ -236,10 +236,12 @@ services:
     <<: *taskmanager
 
   # Submits the job and stays attached; if the job or JobManager dies, the container
-  # restarts and resubmits it. Fails until the topic exists (deploy/kafka_init.sh).
+  # restarts and resubmits it. Every start first cancels a copy of the job that is still
+  # running, which a restart or recreation of the container leaves behind (src/pyflink/submit.py).
+  # Fails until the topic exists (deploy/kafka_init.sh).
   flink-cran-logs-job:
     <<: *flink
-    command: ["flink", "run", "-m", "jobmanager:8081", "-py", "/opt/jobs/cran_logs_ingest.py"]
+    command: ["python3", "/opt/jobs/submit.py", "-m", "jobmanager:8081", "-py", "/opt/jobs/cran_logs_ingest.py"]
     volumes:
       - ./schemas:/opt/schemas:ro
     depends_on:
@@ -258,7 +260,7 @@ services:
   # Reads cran_mirror_logs_clean, so it needs the topics and schemas from deploy/init.sh.
   flink-cran-package-downloads-job:
     <<: *flink
-    command: ["flink", "run", "-m", "jobmanager:8081", "-py", "/opt/jobs/cran_package_downloads.py"]
+    command: ["python3", "/opt/jobs/submit.py", "-m", "jobmanager:8081", "-py", "/opt/jobs/cran_package_downloads.py"]
     volumes:
       - ./schemas:/opt/schemas:ro
     depends_on:
@@ -278,7 +280,7 @@ services:
   flink-github-events-job:
     <<: *flink
     profiles: [github]
-    command: ["flink", "run", "-m", "jobmanager:8081", "-p", "1", "-py", "/opt/jobs/github_events_ingest.py"]
+    command: ["python3", "/opt/jobs/submit.py", "-m", "jobmanager:8081", "-p", "1", "-py", "/opt/jobs/github_events_ingest.py"]
     volumes:
       - ./schemas:/opt/schemas:ro
     depends_on:

@@ -137,6 +137,6 @@ docker compose $E up -d --no-recreate <new-service>    # a new service, nothing 
 ```
 
 Changes to a topic's Avro schema or to a Flink job need the job container recreated (`up -d --no-deps flink-…-job`):
-the container resubmits the job, but the old copy keeps running in the cluster, so cancel it first in the Flink UI
-(`<host>:8081`) or both run side by side. New Cassandra columns need an `ALTER TABLE … ADD IF NOT EXISTS` in
+on start it cancels the copy of its job that is still running and submits the new one (`src/pyflink/submit.py`), which
+resumes from the Kafka offsets committed at the old copy's last checkpoint. New Cassandra columns need an `ALTER TABLE … ADD IF NOT EXISTS` in
 `deploy/cassandra_init.sh`, then `deploy/cassandra_init.sh $E`.

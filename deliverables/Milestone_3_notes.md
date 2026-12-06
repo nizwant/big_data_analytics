@@ -36,6 +36,10 @@ Written 2026-12-06. "Verified" means run on the dev stack on that date; the rest
 - **Real prod data first:** the first Flink jobs (windows, joins), the `rt_*` tables and any clean-schema change wait
   for about a day of real data. A draft design exists (tables per query, TWCS, TTL 48 h; the release tables need
   21-30 days, a deviation from "48 h for all `rt_*` tables" in Milestone 1 that has to be justified in the report).
+- **Why a job container cancels and resubmits rather than restoring a savepoint:** the jobs are SQL, whose state Flink
+  does not promise to restore once the query changes, and a changed job is the usual reason to recreate a container. The
+  jobs already resume from the Kafka offsets committed at their last checkpoint, as after a JobManager restart; what is
+  lost is the GitHub job's deduplication state (48 h), so a repeat that reaches it right after a restart is let through.
 
 ## Facts worth a table or a paragraph
 
@@ -53,8 +57,9 @@ Written 2026-12-06. "Verified" means run on the dev stack on that date; the rest
   version has to be checked (`deploy/README.md`, section 1).
 - **Flink job containers:** `docker restart` of a job container submits a second copy of the job; the old copy keeps
   running in the cluster (verified), so a restart without cancelling duplicates the processing if slots are free.
-  With the second TaskManager 7 of the 14 slots are free, so such a second copy now gets slots and runs:
-  cancel the old copy before restarting or recreating a job container.
+  With the second TaskManager 7 of the 14 slots are free, so such a copy would now run; every start of a job
+  container therefore first cancels the copy of its job that is still running (`src/pyflink/submit.py`, jobs named
+  after their script).
 
 ## Tests to add to the test document of Deliverable 3
 
