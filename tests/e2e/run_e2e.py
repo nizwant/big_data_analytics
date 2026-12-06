@@ -1,6 +1,6 @@
 """End-to-end functional and quality tests of the data acquisition and pre-processing pipeline.
 
-Run against a started dev stack (deploy/up.sh, deploy/start_logs.sh, deploy/start_github.sh), with the venv of
+Run against a started dev stack (deploy/up.sh, deploy/dev_start_logs.sh, deploy/start_github.sh), with the venv of
 tests/e2e/requirements.txt:
 
     python tests/e2e/run_e2e.py

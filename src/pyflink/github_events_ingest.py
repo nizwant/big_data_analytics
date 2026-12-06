@@ -16,6 +16,7 @@ import json
 import os
 
 from pyflink.table import EnvironmentSettings, TableEnvironment
+from kafka_options import sink_options, source_options
 
 BOOTSTRAP_SERVERS = os.environ.get("KAFKA_BOOTSTRAP_SERVERS", "kafka:19092")
 RAW_TOPIC = os.environ.get("KAFKA_RAW_TOPIC", "github_repo_updates")
@@ -148,6 +149,7 @@ def kafka_source(name: str, topic: str) -> str:
             'connector' = 'kafka',
             'topic' = '{topic}',
             'properties.bootstrap.servers' = '{BOOTSTRAP_SERVERS}',
+            {source_options("flink-github-events-ingest-" + name)}
             'properties.group.id' = '{CONSUMER_GROUP}',
             'properties.auto.offset.reset' = 'earliest',
             'scan.startup.mode' = 'group-offsets',
@@ -236,6 +238,7 @@ def main() -> None:
             'connector' = 'kafka',
             'topic' = '{CLEAN_TOPIC}',
             'properties.bootstrap.servers' = '{BOOTSTRAP_SERVERS}',
+            {sink_options("flink-github-events-ingest-clean")}
             'key.format' = 'raw',
             'key.fields' = 'repo_name',
             'value.fields-include' = 'ALL',
