@@ -16,6 +16,7 @@ COPY requirements.txt /tmp/requirements.txt
 RUN pip3 install --no-cache-dir -r /tmp/requirements.txt && rm /tmp/requirements.txt
 
 COPY spark-defaults.conf /opt/spark/conf/spark-defaults.conf
+COPY log4j2.properties /opt/spark/conf/log4j2.properties
 COPY jobs/ /opt/jobs/
 
 USER spark
