@@ -10,6 +10,7 @@ Written 2026-12-06. "Verified" means run on the dev stack on that date; the rest
 | Milestone 2 says | Now | Where |
 |---|---|---|
 | Kafka: single node, RF 1 (topology table, status table) | Three nodes in the `ha` profile (stage/prod), all broker and KRaft controller; RF 3, `min.insync.replicas=2`. Dev stays at one node. | `docker-compose.yml` (`x-kafka`), `deploy/stage.env`, `deploy/prod.env`, `deploy/kafka_init.sh` |
+| Flink: 1 TaskManager, 7 slots (topology table, sizing) | Two TaskManagers in every environment, 7 slots and 3 GB each: 14 slots, of which the three ingest jobs take 7 (3 + 3 + 1). 3 GB more memory per environment. | `docker-compose.yml` (`taskmanager2`) |
 | Data under `/srv/bigdata/{kafka,hdfs,cassandra,airflow,poller}`, SSD/HDD split only in prose | Two roots: `SSD_DIR=/var/lib/bigdata` (Kafka, Cassandra, NameNode metadata, both Postgres databases) and `HDD_DIR=/srv/bigdata` (DataNode blocks, MLflow artifacts, poller state). The prose in "Disk layout" already described this; the env files did not. | `deploy/*.env`, `deploy/README.md` |
 | Filebeat on the mirror: work in progress | Config and install guide written and tested against a real Filebeat 8.19.0 on dev. Not yet run on the real mirror. | `deploy/filebeat/` |
 | Spark, MLflow: planned | Both running. Spark job `package_daily_downloads`; MLflow 3.18 tracking server and registry. | `src/spark/`, `src/mlflow/` |
@@ -52,7 +53,8 @@ Written 2026-12-06. "Verified" means run on the dev stack on that date; the rest
   version has to be checked (`deploy/README.md`, section 1).
 - **Flink job containers:** `docker restart` of a job container submits a second copy of the job; the old copy keeps
   running in the cluster (verified), so a restart without cancelling duplicates the processing if slots are free.
-  The TaskManager has 7 slots, all taken by the three ingest jobs (3 + 3 + 1), so new jobs need more slots.
+  With the second TaskManager 7 of the 14 slots are free, so such a second copy now gets slots and runs:
+  cancel the old copy before restarting or recreating a job container.
 
 ## Tests to add to the test document of Deliverable 3
 

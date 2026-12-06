@@ -222,12 +222,18 @@ services:
       retries: 10
       start_period: 30s
 
-  taskmanager:
+  # Two TaskManagers in every environment, 7 slots and 3 GB each (FLINK_PROPERTIES above).
+  # The ingest jobs take 7 slots (3 + 3 + 1), so the other 7 are free for new jobs, and for
+  # the jobs of a TaskManager that dies while there is room for them on the other one.
+  taskmanager: &taskmanager
     <<: *flink
     command: ["taskmanager"]
     depends_on:
       jobmanager:
         condition: service_healthy
+
+  taskmanager2:
+    <<: *taskmanager
 
   # Submits the job and stays attached; if the job or JobManager dies, the container
   # restarts and resubmits it. Fails until the topic exists (deploy/kafka_init.sh).
