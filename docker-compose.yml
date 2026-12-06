@@ -234,6 +234,11 @@ services:
   flink-cran-logs-job:
     <<: *flink
     command: ["flink", "run", "-m", "jobmanager:8081", "-py", "/opt/jobs/cran_logs_ingest.py"]
+    environment:
+      <<: *flink-env
+      # Addresses left out of the clean topic and files (raw keeps them), comma separated: Uptime Kuma
+      # monitoring the mirror, which also appears in the dev example data.
+      CRAN_EXCLUDED_IPS: ${CRAN_EXCLUDED_IPS:-192.168.95.3}
     volumes:
       - ./schemas:/opt/schemas:ro
     depends_on:
