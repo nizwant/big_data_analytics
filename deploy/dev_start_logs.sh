@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Step 2: starts the fake mirror log generator (about 4 events/s to the topic cran_mirror_logs).
+# Step 2 (DEV ONLY): starts the fake mirror log generator (about 4 events/s to the topic cran_mirror_logs).
+# Never on stage or prod: there Filebeat on the mirror fills the topic, and fake lines would mix with real ones.
 # Run deploy/up.sh first. Stop it with: docker compose --profile dev stop mirror-log-generator
-# Extra arguments are passed to `docker compose`, e.g.: deploy/start_logs.sh --env-file deploy/stage.env
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
