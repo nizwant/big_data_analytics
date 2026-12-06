@@ -9,6 +9,10 @@ read-only ones:
 ```sh
 E="--env-file deploy/prod.env --env-file deploy/prod.secrets.env"     # stage: stage.env, stage.secrets.env
 ```
+For stage:
+```sh
+E="--env-file deploy/stage.env --env-file deploy/stage.secrets.env"     # stage: stage.env, stage.secrets.env
+```
 
 ## 1. Once per VM
 
@@ -57,8 +61,29 @@ AIRFLOW_FERNET_KEY=$(python3 -c 'import base64, os; print(base64.urlsafe_b64enco
 MLFLOW_DB_PASSWORD=$(openssl rand -hex 16)
 EOF
 chmod 600 deploy/prod.secrets.env
+```
 
-# GitHub token (fine-grained, public repositories read-only), read when the airflow and poller containers are created
+**Each VM gets its own secrets:** run this block on stage as well, with `stage.secrets.env` as the file name
+(`E` must name the same file). Do not copy prod's file: a leaked stage file would then open prod, and nothing
+needs the values to match, because each VM's Postgres sets its password from its own file when it first starts.
+Use a separate GitHub token on stage if possible: both VMs share the 5,000 requests an hour of one token,
+and the poller's tiers are sized against that. Keep a copy of both files outside the VMs (password manager):
+the Postgres password cannot be recovered after the first start, and the Fernet key is needed to read
+encrypted values in Airflow's database.
+
+**Note for the prod to stage copy (not built yet):** `AIRFLOW_FERNET_KEY` is the one secret where a copy can matter.
+Airflow encrypts connections and variables in its metadata database with it, so a restored copy of prod's
+Airflow database is unreadable on stage unless stage uses prod's key at that moment. Do not restore that
+database. Copy the data (Kafka topics, HDFS, Cassandra) and let stage create its own Airflow state: the
+repo defines everything it needs outside the database (the GitHub token as `AIRFLOW_VAR_GITHUB_TOKEN`, the
+HDFS connection as `AIRFLOW_CONN_WEBHDFS_DEFAULT`, the DAGs as files), so a fresh Airflow database on stage
+loses only run history. Likewise the MLflow database refers to the stored artifacts: copy it together with
+`/srv/bigdata/mlflow/artifacts` or not at all.
+
+The GitHub token goes in `poller/.env` (not in git), on each VM:
+
+```sh
+# Fine-grained token, public repositories read-only; read when the airflow and poller containers are created
 cp poller/.env.example poller/.env && chmod 600 poller/.env && nano poller/.env          # set GITHUB_TOKEN=
 ```
 
@@ -136,7 +161,12 @@ docker compose $E up -d --no-deps <service>            # recreates just that ser
 docker compose $E up -d --no-recreate <new-service>    # a new service, nothing else touched
 ```
 
-Changes to a topic's Avro schema or to a Flink job need the job container recreated (`up -d --no-deps flink-…-job`):
-the container resubmits the job, but the old copy keeps running in the cluster, so cancel it first in the Flink UI
-(`<host>:8081`) or both run side by side. New Cassandra columns need an `ALTER TABLE … ADD IF NOT EXISTS` in
+Changes to a topic's Avro schema or to a Flink job need the job container recreated, and the old copy of the job
+keeps running in the cluster, so both would run side by side. The order matters, because the job containers have
+`restart: unless-stopped` and resubmit their job whenever it ends (also when you cancel it): first
+`docker compose $E stop flink-…-job`, then cancel the job in the Flink UI (`<host>:8081`) or with
+`curl -X PATCH '<host>:8081/jobs/<id>?mode=cancel'`, then `docker compose $E build flink-…-job` if the code changed and
+`docker compose $E up -d --no-deps flink-…-job`. Check afterwards that the UI shows one running job of each kind
+(seen on dev: cancelling first made the old container resubmit the old code, and the new job could not get slots).
+`CRAN_EXCLUDED_IPS` (in the env file) is read only when the job starts, so changing it needs this procedure too. New Cassandra columns need an `ALTER TABLE … ADD IF NOT EXISTS` in
 `deploy/cassandra_init.sh`, then `deploy/cassandra_init.sh $E`.

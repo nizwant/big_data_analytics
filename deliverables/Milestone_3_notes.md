@@ -85,3 +85,8 @@ the output (screenshots or logs) when writing the tests.
   unit tests; the real limit is 10-30 minutes), Uptime Kuma itself.
 - Limit: it shows that a service answers and that data flows, not that the data is correct (bad-record rates are not
   checked). The check of Flink counts running jobs against `HEALTH_EXPECT_FLINK_JOBS` (3).
+
+## Real data observations (stage, 2026-12-06)
+
+- Filebeat on the mirror delivers lines in the expected common format; the Flink jobs parse them (no rejected lines in the first ~10 minutes, about 240 raw lines).
+- Requests from `192.168.95.3` are the Uptime Kuma health monitor of the mirror (per the team), not clients. They must be filtered out before counting clients or training the heavy-client model; the Flink job `cran_logs_ingest.py` now leaves addresses in `CRAN_EXCLUDED_IPS` (set to this one in the env files) out of the clean topic and clean Parquet files; the raw topic and raw files keep them, and they are not counted as rejects. Verified on dev: of 725 raw lines after a restart 43 were from this address, and none of 1,151 clean rows (an address that was not excluded appeared 16 times, so the check can see addresses in the Avro bytes). Only exact addresses are matched, and the Spark backfill job does not apply the filter. Rows written before the restart (on stage and in dev history) still contain it. Mention in the data quality section.
