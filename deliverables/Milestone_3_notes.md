@@ -15,6 +15,7 @@ Written 2026-12-06. "Verified" means run on the dev stack on that date; the rest
 | Spark, MLflow: planned | Both running. Spark job `package_daily_downloads`; MLflow 3.18 tracking server and registry. | `src/spark/`, `src/mlflow/` |
 | `deploy/start_logs.sh` in the deployment procedure and in the test setup | Renamed `deploy/dev_start_logs.sh` (dev only). The Spark backfill service is now `dev-spark-backfill-cran-logs`. | `deploy/`, `docker-compose.yml` |
 | Flink Kafka clients with default settings | Sinks write with `acks=all`, idempotent producers, 50 ms batching and lz4, at least once; sources have client-id prefixes; every client takes the full broker list. | `src/pyflink/kafka_options.py` |
+| GeoIP enrichment (country, city): planned | Implemented in the **batch layer** only: the monthly Airflow DAG `geoip_refresh` loads DB-IP Lite (city and ASN, CC BY 4.0) into HDFS `/data/ref/geoip`; the Spark job `geo_daily_downloads` geolocates the distinct client IPs and writes the views `batch_location_daily_downloads` (country, region, city) and `batch_network_daily_downloads` (ASN). Adds region and ASN to the planned country and city. The clean topics, the Avro schemas and the Flink jobs are unchanged. | `src/airflow/dags/geoip_refresh.py`, `src/spark/jobs/geoip.py`, `src/spark/jobs/geo_daily_downloads.py`, `deploy/cassandra_init.sh` |
 
 ## Decisions and their reasons (for "justification of changes")
 
@@ -36,6 +37,14 @@ Written 2026-12-06. "Verified" means run on the dev stack on that date; the rest
   for about a day of real data. A draft design exists (tables per query, TWCS, TTL 48 h; the release tables need
   21-30 days, a deviation from "48 h for all `rt_*` tables" in Milestone 1 that has to be justified in the report).
 
+- **Why GeoIP in Spark, not at Flink ingest:** the ingest job is SQL only (a lookup needs a Python UDF and the
+  database on the TaskManager), all 7 slots are taken, and a geo column would be a clean-schema change in both
+  Flink jobs and both `.avsc` files, which waits for real data (above). The database changes monthly, and a batch
+  view is simply recomputed with the new one; Milestone 2 had already kept the raw IP for this. Only the distinct
+  IPs are looked up, and the `.mmdb` files reach the executors from HDFS (`addFile`), not from the image.
+- **Why the geo views are truncated on every run:** a newer snapshot can move an address to another city or
+  network, which would leave rows under the old keys; the tables are empty for the seconds of the rewrite.
+
 ## Facts worth a table or a paragraph
 
 - **Small files:** Flink finalizes one Parquet file per subtask at every checkpoint, which is 180 files per hour
@@ -54,6 +63,10 @@ Written 2026-12-06. "Verified" means run on the dev stack on that date; the rest
   running in the cluster (verified), so a restart without cancelling duplicates the processing if slots are free.
   The TaskManager has 7 slots, all taken by the three ingest jobs (3 + 3 + 1), so new jobs need more slots.
 
+- **GeoIP coverage (example_data, DB-IP Lite 2026-12):** all 6,116 public client IPs of the sample hour resolve to
+  a country and ASN (IPv6 too). The unknown share (6.5% of requests) is two **private** addresses, one of them
+  (`192.168.95.3`) sending 480 of 7,420 requests, presumably an internal client of the mirror. Check on real data.
+
 ## Tests to add to the test document of Deliverable 3
 
 Run once by hand on 2026-12-06; the scripts were throwaway and are **not** in the repository, so rerun and save
@@ -70,7 +83,21 @@ the output (screenshots or logs) when writing the tests.
    with all three brokers listed delivers 100 of 100 marker lines; after broker 1 returns there are no
    under-replicated partitions and no lost or duplicated lines; the Schema Registry works with the broker list.
    Not tested: two brokers down at once; the real VMs.
-3. **Existing tests to keep in sync:** `Milestone_2_Tests.tex` calls `deploy/start_logs.sh`, now
+3. **GeoIP (2026-12-06, dev stack):**
+   - **DAG `geoip_refresh`:** unpaused at creation, it ran by itself for the 2026-12-02 slot. It wrote both files to
+     HDFS through WebHDFS: city 125,263,009 bytes and ASN 9,732,632 bytes, with no `.tmp` left. A manual rerun
+     logged "exists" and downloaded nothing. Earlier, with files standing in for HDFS, the same code rejected a 404,
+     a non-mmdb file and a month with only an interrupted `.tmp`.
+   - **Job `spark-geo-daily-downloads` on the cluster:** the executor on `spark-worker1` fetched both `.mmdb` files
+     from `hdfs://namenode:8020` (`addFile`). Per-day downloads are equal in all three views: 24,493 on 2026-11-28
+     and 335 on 2026-12-06, the same as `batch_package_daily_downloads`.
+   - **Stale rows:** a rerun pinned to a copied snapshot (`GEOIP_MONTH=2026-11`) left only that snapshot's rows
+     (113 location rows, 99 network rows). A normal run afterwards restored 2026-12 everywhere.
+   - **Spot checks:** 1.1.1.1 is Cloudflare AS13335; 8.8.8.8 is Google AS15169 (Mountain View); 83.0.0.1 is
+     Orange Polska (Warsaw).
+   - **Dev data:** package downloads concentrate on cloud networks. Amazon (Ashburn) and Google lead, and one
+     Wowrack IP made 1,391 downloads in a day. This is the case the ASN view is for.
+4. **Existing tests to keep in sync:** `Milestone_2_Tests.tex` calls `deploy/start_logs.sh`, now
    `deploy/dev_start_logs.sh`.
 
 ## Monitoring (added 2026-12-06)
