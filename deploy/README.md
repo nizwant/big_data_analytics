@@ -127,6 +127,30 @@ it is down, the monitor sees no answer, which Uptime Kuma also reports.
 
 ## 4. GitHub data
 
+### Backfilling 30 days of GitHub events
+
+`deploy/prod.env` has the backfill values set: `KAFKA_RETENTION_DAYS=30` (the data topics keep 30 days),
+`GITHUB_MAX_AGE_DAYS=30` (the Flink job accepts events up to 30 days old, instead of 7) and larger TaskManager
+memory for it. The poller has no age setting: on its first poll of each timeline GitHub returns up to 90 days and
+at most 300 events, once, and the job keeps those from the last 30 days. **Start the poller only after these values
+are in place**, because events the job rejects as stale are not sent again (they stay in the raw topic and the raw
+HDFS files, but not in the clean data).
+
+When every timeline has had its first poll, set the values back to 7 days:
+- the poller log counts `remaining=` down to 0 once (this can take one to two hours: tier 2 is limited to 3,500 paid
+  requests an hour), and `deploy/inspect.sh $E` shows the consumer lag of `flink-github-events-ingest` near 0;
+- in `deploy/prod.env` set `KAFKA_RETENTION_DAYS=7` and `GITHUB_MAX_AGE_DAYS=7` (keep the memory values);
+- `deploy/kafka_init.sh $E` applies the retention at once, without a restart. Kafka then deletes data older than
+  7 days from the topics; the raw HDFS files and the clean data stay;
+- the job reads `GITHUB_MAX_AGE_DAYS` only when it starts: `docker compose $E --profile github stop flink-github-events-job`,
+  `deploy/flink_job_id.sh <host>:8081 github --cancel`, then
+  `docker compose $E --profile github up -d --no-deps flink-github-events-job`.
+
+Measured on dev (replay of 26,047 raw events through a copy of the job): with 7 days it wrote 178 hour-partitions;
+with 30 days, 744. Two things were needed for 30 days: the heap ran out first (Parquet page buffers, solved with
+`GITHUB_PARQUET_PAGE_SIZE`), then the off-heap memory (solved by `FLINK_TM_OFFHEAP_SIZE`, with the unused managed
+memory handed back to the heap). Changing the TaskManager settings restarts all Flink jobs, so do it before the first start.
+
 ```sh
 deploy/start_github.sh $E     # unpauses and triggers the watch-list DAG, starts the poller and its Flink job
 ```

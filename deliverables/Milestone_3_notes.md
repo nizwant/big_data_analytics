@@ -90,3 +90,23 @@ the output (screenshots or logs) when writing the tests.
 
 - Filebeat on the mirror delivers lines in the expected common format; the Flink jobs parse them (no rejected lines in the first ~10 minutes, about 240 raw lines).
 - Requests from `192.168.95.3` are the Uptime Kuma health monitor of the mirror (per the team), not clients. They must be filtered out before counting clients or training the heavy-client model; the Flink job `cran_logs_ingest.py` now leaves addresses in `CRAN_EXCLUDED_IPS` (set to this one in the env files) out of the clean topic and clean Parquet files; the raw topic and raw files keep them, and they are not counted as rejects. Verified on dev: of 725 raw lines after a restart 43 were from this address, and none of 1,151 clean rows (an address that was not excluded appeared 16 times, so the check can see addresses in the Avro bytes). Only exact addresses are matched, and the Spark backfill job does not apply the filter. Rows written before the restart (on stage and in dev history) still contain it. Mention in the data quality section.
+
+## 30-day GitHub backfill and Flink memory (2026-12-06)
+
+- GitHub returns at most 90 days and 300 events per timeline, only on the poller's first poll of it (later polls return
+  only new events); the poller has no age setting. So the first poll is the only chance to get history, and the Flink
+  job's `MAX_AGE_DAYS` decides how much of it is kept (older events go to `github_repo_updates_bad` as `stale_timestamp`).
+  On prod it is 30 for the first sweep, then 7 again (`GITHUB_MAX_AGE_DAYS`); the Kafka retention of the data topics follows
+  (`KAFKA_RETENTION_DAYS`, applied by `deploy/kafka_init.sh` without a restart).
+- Measured on dev with a replay of 26,047 raw events through a copy of the job (separate topics, group and HDFS path):
+  7 days: 178 hour-partitions, runs without errors. 30 days: 744 partitions (one open Parquet file each) and the job fails.
+  First with `OutOfMemoryError: Java heap space` (Parquet page buffers per open file; fixed with 64 KiB pages,
+  `GITHUB_PARQUET_PAGE_SIZE`), then `Direct buffer memory` (HDFS client and Snappy buffers; fixed with 1 GB task off-heap).
+  The default TaskManager had only a 435 MB task heap once off-heap was added, because 40% of Flink's memory is "managed"
+  and these SQL jobs do not use it; with `managed.fraction` 0.1 and a 5 GB process the heap is 2.2 GB. After that the replay
+  consumed all 36,576 messages (lag 0) with 3 completed checkpoints and no failures. Not tested: the default page size with
+  the larger TaskManager, and the real first poll (a replay delivers everything at once, so it is a harsher case in one
+  checkpoint but the real one arrives over one to two hours).
+- Design consequence worth a sentence in the report: the clean Parquet layout partitions by event hour (`dt/hr`), so memory
+  grows with the width of the event-time window, not with the data volume; a daily partition or a compaction job would remove
+  this limit. Same issue exists for the CRAN log job, but its events are close to arrival time, so only a few partitions are open.
