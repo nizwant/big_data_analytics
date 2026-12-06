@@ -164,9 +164,10 @@ docker compose $E up -d --no-recreate <new-service>    # a new service, nothing 
 Changes to a topic's Avro schema or to a Flink job need the job container recreated, and the old copy of the job
 keeps running in the cluster, so both would run side by side. The order matters, because the job containers have
 `restart: unless-stopped` and resubmit their job whenever it ends (also when you cancel it): first
-`docker compose $E stop flink-…-job`, then cancel the job in the Flink UI (`<host>:8081`) or with
-`curl -X PATCH '<host>:8081/jobs/<id>?mode=cancel'`, then `docker compose $E build flink-…-job` if the code changed and
-`docker compose $E up -d --no-deps flink-…-job`. Check afterwards that the UI shows one running job of each kind
+`docker compose $E stop flink-…-job`, then cancel the job (the **Cancel Job** button in the Flink UI at `<host>:8081`, or
+`deploy/flink_job_id.sh <host>:8081 cran-logs --cancel`; the kinds are `cran-logs`, `package-downloads` and `github`,
+and without `--cancel` it only prints the job id; `<host>` is the VM's address from the env file), then
+`docker compose $E build flink-…-job` if the code changed and `docker compose $E up -d --no-deps flink-…-job`. Check afterwards that the UI shows one running job of each kind
 (seen on dev: cancelling first made the old container resubmit the old code, and the new job could not get slots).
 `CRAN_EXCLUDED_IPS` (in the env file) is read only when the job starts, so changing it needs this procedure too. New Cassandra columns need an `ALTER TABLE … ADD IF NOT EXISTS` in
 `deploy/cassandra_init.sh`, then `deploy/cassandra_init.sh $E`.
