@@ -7,7 +7,9 @@ Reads raw Apache common-log lines from `cran_mirror_logs` and writes:
 2. every line that parses and passes validation to the Kafka topic
    `cran_mirror_logs_clean` (Avro, schema from the schema registry) and to HDFS
    /data/clean/cran_mirror_logs
-   (Parquet, partitioned by event time);
+   (Parquet, partitioned by event time), except lines from CRAN_EXCLUDED_IPS
+   (our own monitoring of the mirror): they are valid, so they are not rejects, and
+   they stay in the raw topic and the raw files;
 3. every line that fails parsing or validation, with the reason, to HDFS
    /data/raw/cran_mirror_logs_bad (Parquet, partitioned by arrival time).
 
@@ -42,6 +44,9 @@ CHECKPOINT_INTERVAL_S = int(os.environ.get("CHECKPOINT_INTERVAL_S", "60"))
 MAX_FUTURE_SKEW_S = int(os.environ.get("MAX_FUTURE_SKEW_S", "300"))
 # ... and at most this far behind it. Raise it when backfilling old logs through Kafka.
 MAX_AGE_DAYS = int(os.environ.get("MAX_AGE_DAYS", "7"))
+# Client addresses that are not users, e.g. the uptime monitor of the mirror (comma separated,
+# exact match). Left out of the clean outputs only.
+EXCLUDED_IPS = [ip.strip() for ip in os.environ.get("CRAN_EXCLUDED_IPS", "").split(",") if ip.strip()]
 
 # Apache common log format. Only +0000 is accepted: the mirror logs in UTC and
 # the timestamp is parsed without its offset, so anything else is rejected
@@ -202,6 +207,8 @@ def main() -> None:
     """)
 
     clean_select = "event_ts, arrival_ts, ip, http_method, path, protocol, status, bytes_sent"
+    # Valid lines that are kept out of the clean outputs; empty when no address is excluded.
+    exclude_clause = f"AND ip NOT IN ({sql_list(EXCLUDED_IPS)})" if EXCLUDED_IPS else ""
     statements = t_env.create_statement_set()
     statements.add_insert_sql("""
         INSERT INTO raw_hdfs
@@ -216,7 +223,7 @@ def main() -> None:
         SELECT
             event_ts, arrival_ts, ip, http_method, path, protocol, status, bytes_sent
         FROM validated
-        WHERE reject_reason IS NULL
+        WHERE reject_reason IS NULL {exclude_clause}
     """)
     statements.add_insert_sql(f"""
         INSERT INTO clean_hdfs
@@ -225,7 +232,7 @@ def main() -> None:
             DATE_FORMAT(event_ts, 'yyyy-MM-dd'),
             DATE_FORMAT(event_ts, 'HH')
         FROM validated
-        WHERE reject_reason IS NULL
+        WHERE reject_reason IS NULL {exclude_clause}
     """)
     statements.add_insert_sql("""
         INSERT INTO bad_hdfs
