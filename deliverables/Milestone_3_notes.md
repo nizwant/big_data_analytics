@@ -45,12 +45,34 @@ Written 2026-12-06. "Verified" means run on the dev stack on that date; the rest
 - **Why the geo views are truncated on every run:** a newer snapshot can move an address to another city or
   network, which would leave rows under the old keys; the tables are empty for the seconds of the rewrite.
 
+- **Compaction keeps the hourly layout (`dt/hr`, one file per hour):** readers (the Spark jobs, the e2e tests) and the
+  partition columns stay as they are. One hour of CRAN data is a few MB, so daily files would be closer to the HDFS block
+  size, but they would change the layout every reader relies on. 24 files a day per zone instead of up to 4,300 is
+  enough for the NameNode.
+- **Compaction merges the files it listed, not "closed" hours:** an hour never closes for good. The CRAN job accepts
+  events up to 7 days old and the GitHub job up to `GITHUB_MAX_AGE_DAYS`, both relative to Kafka arrival, and a job
+  catching up after downtime writes into even older hours. So a run deletes exactly the files it merged, and a file
+  that lands later is merged on the next run. A run never touches Flink's in-progress files (leading dot), so it is
+  safe while the Flink jobs write.
+- **Raw text is joined end to end, not rewritten:** the raw zone keeps lines byte for byte (Milestone 2), and joining
+  the files keeps every byte in the order Flink wrote them. Parquet is rewritten by Spark with the same columns and
+  physical types (INT96 timestamps), and a partition is swapped only if the merged file holds the same rows
+  (counts per partition and a multiset comparison).
+- **Crash safety:** a journal in HDFS lists every partition's moves and sources before the swap, so the next run
+  finishes a run that was killed; a lock file keeps two runs from merging the same files. The unit tests kill a run
+  at every file-system operation in turn and check that the next run leaves each hour's data exactly once.
+- **Limit:** a reader that lists a partition during its swap (one rename and the deletes, milliseconds) can see the
+  merged file and its sources together. HDFS has no atomic multi-file operation, so batch jobs must not run during a
+  compaction; when Airflow schedules them, one DAG has to run them one after the other.
+
 ## Facts worth a table or a paragraph
 
 - **Small files:** Flink finalizes one Parquet file per subtask at every checkpoint, which is 180 files per hour
   per sink (measured: 183 files in one hour partition). About 19,000 files a day on prod (an estimate), so about
   7 million a year. The NameNode metadata on disk was 9 MB for 4,500 files; the extrapolation to a year is an
-  estimate. A periodic compaction (Airflow and Spark, one file per hour partition) is planned.
+  estimate. Compaction (2026-12-13): the Spark job `compact_hdfs.py` merges each hour partition of the 8 Flink zones
+  into one file (decisions below; results under "Tests to add"). Not scheduled yet: Airflow cannot submit Spark
+  jobs (backlog ORCH), so it is run by hand.
 - **Heavy-client PoC (business case B):** a logistic regression and a gradient boosting model against the best
   single-feature rule, on 28 session features, MLflow experiment `heavy-clients-poc`. On the **synthetic** dev
   history the gradient boosting model scores PR-AUC 1.000, which is not credible (the history replays one hour of
@@ -98,7 +120,25 @@ the output (screenshots or logs) when writing the tests.
      Orange Polska (Warsaw).
    - **Dev data:** package downloads concentrate on cloud networks. Amazon (Ashburn) and Google lead, and one
      Wowrack IP made 1,391 downloads in a day. This is the case the ASN view is for.
-4. **Existing tests to keep in sync:** `Milestone_2_Tests.tex` calls `deploy/start_logs.sh`, now
+4. **Compaction (2026-12-13, dev stack):** scripted, unlike the tests above: `tests/compaction/run_test.sh` (logs
+   in `deliverables/test_logs/compaction/`), on a copy of the dev Flink zones (5,625 files, 19 of them Flink
+   in-progress files).
+   - Dry run: 5,601 files in 202 hour partitions would become 202 files.
+   - A run killed with `kill -9` right after it staged `clean/cran_mirror_logs`: one hour fully swapped, one with
+     its merged file and 19 of its sources not yet deleted, 8 untouched; the lock and the journal were left behind.
+   - The next run refused to start (exit code 2) while the lock existed. With the lock deleted, it replayed the
+     journal, compacted the other zones, and left no work files.
+   - An independent comparison with a snapshot taken before (`tests/compaction/verify.py`) found no difference:
+     text files are the sources joined byte for byte in modification-time order (67 MB); Parquet holds the same
+     rows (175,181), the same schema and the same physical types (INT96 timestamps); in-progress files and
+     single-file hours unchanged.
+   - Late files: a Flink file copied into two merged hours (text and Parquet) was merged into one file per hour
+     by the next run, again without differences.
+   - Unit tests (`src/spark/tests/test_compaction.py`, 63): planning, late and mid-run files, the lock, and a run
+     killed at every one of its file-system operations in turn, each followed by a run that must leave every hour's
+     data exactly once. Not tested: compaction while the Flink jobs write (stopped on dev), and the size of a first
+     run on prod.
+5. **Existing tests to keep in sync:** `Milestone_2_Tests.tex` calls `deploy/start_logs.sh`, now
    `deploy/dev_start_logs.sh`.
 
 ## Monitoring (added 2026-12-06)
@@ -136,5 +176,5 @@ the output (screenshots or logs) when writing the tests.
   the larger TaskManager, and the real first poll (a replay delivers everything at once, so it is a harsher case in one
   checkpoint but the real one arrives over one to two hours).
 - Design consequence worth a sentence in the report: the clean Parquet layout partitions by event hour (`dt/hr`), so memory
-  grows with the width of the event-time window, not with the data volume; a daily partition or a compaction job would remove
-  this limit. Same issue exists for the CRAN log job, but its events are close to arrival time, so only a few partitions are open.
+  grows with the width of the event-time window, not with the data volume; a daily partition would remove this limit. The
+  compaction job does not: it merges files after Flink has written them, so Flink still opens one file per event hour. Same issue exists for the CRAN log job, but its events are close to arrival time, so only a few partitions are open.

@@ -37,7 +37,6 @@ Milestone 1 allocation table: a default, not an assignment.
 | [DASH](#dash-streamlit-dashboard) | Streamlit dashboard | Łukasz | partly SL-1, BL-*, ML-B | start now |
 | [BL-A](#bl-a-hourly-load-forecast) | Hourly load forecast | Mateusz | real history, ORCH | later |
 | [BL-C](#bl-c-release-to-download-lag) | Release-to-download lag | Mateusz | `cran/*` separation | later |
-| [COMP](#comp-compaction-of-small-parquet-files) | Compaction of small Parquet files | Mateusz | ORCH | later |
 | [BL-F](#bl-f-package-activity-clustering-optional) | Package activity clustering (optional) | – | BL-C | optional |
 | [DOC-3](#doc-3-deliverable-3-report) | Deliverable 3 report | Jakub | everything above | ongoing |
 | [TEST-1](#test-1-re-run-the-manual-tests-and-keep-the-output) | Re-run the manual tests and keep the output | Łukasz | – | before DOC-3 |
@@ -73,7 +72,7 @@ Open items from the deployment of 2026-12-06 (`conversations/zetrextjg-2026-12-0
 - **Stage poller.** Stop the poller and the GitHub job on stage if they use the same token as prod; they compete
   for its 5,000 requests an hour.
 - **File count.** Check the HDFS file count and the NameNode heap (`deploy/README.md`, "First day"). The backfill
-  wrote tens of thousands of small files; see COMP.
+  wrote tens of thousands of small files; the compaction job merges them (`deploy/README.md`, "Compacting the small files").
 - **Done when:** `deploy/prod.env` matches what runs on prod, and only prod polls with the prod token.
 
 ---
@@ -165,14 +164,20 @@ Open items from the deployment of 2026-12-06 (`conversations/zetrextjg-2026-12-0
   - DAGs: `github_watchlist` (daily, 04:00), `geoip_refresh` (monthly, the 2nd at 05:00), and
     `stack_connectivity_check` (manual);
   - the Spark jobs only run by hand, e.g.
-    `docker compose --profile spark-jobs run --rm spark-package-daily-downloads` (`README.md`, Spark section).
+    `docker compose --profile spark-jobs run --rm spark-package-daily-downloads` (`README.md`, Spark section);
+  - this includes the compaction job `spark-compact-hdfs`, which merges the small Flink files into one per hour
+    partition. Until it is scheduled, run it by hand about weekly (`deploy/README.md`, "Compacting the small files").
 - **To decide:** how Airflow submits a job. The Airflow image deliberately has no Docker socket (decided for the
   watch-list DAG). One option: Spark client and Java in the Airflow image, with `spark-submit` in client mode, so
   the driver runs in the Airflow worker and the executors on the Spark cluster.
-- **Watch out:** `geo_daily_downloads` needs a GeoIP snapshot in HDFS. Both batch jobs recompute every day on each
-  run, so a run is idempotent but its cost grows with the history.
-- **Done when:** a daily DAG on stage runs `package_daily_downloads` and `geo_daily_downloads`, with retries and its
-  logs in HDFS. The forecast, compaction and training jobs are added to it later.
+- **Watch out:**
+  - `geo_daily_downloads` needs a GeoIP snapshot in HDFS;
+  - both batch jobs recompute every day on each run, so a run is idempotent but its cost grows with the history;
+  - compaction must not overlap a job that reads the Flink zones: during a partition's swap a reader can count rows
+    twice. Run the jobs one after the other in one DAG (compaction first), with `max_active_runs=1`. A killed
+    compaction leaves `/data/.compaction/lock`, so a retry fails until someone deletes it (on purpose).
+- **Done when:** a daily DAG on stage runs `compact_hdfs`, then `package_daily_downloads` and `geo_daily_downloads`,
+  with retries and its logs in HDFS. The forecast and training jobs are added to it later.
 
 ### DASH Streamlit dashboard
 
@@ -232,24 +237,6 @@ Open items from the deployment of 2026-12-06 (`conversations/zetrextjg-2026-12-0
   kept 30 days from its first sweep.
 - **Done when:** a `batch_*` table gives the lag per package and version, and the method is written down for the
   report.
-
-### COMP Compaction of small Parquet files
-
-- **Lead:** Mateusz (HDFS partitioning). **Taken by:**
-- **Why:**
-  - Flink finalises one Parquet file per subtask at every checkpoint: about 180 files an hour per sink, about
-    19,000 a day on prod, about 7 million a year. That is NameNode memory;
-  - planned in `deliverables/Milestone_3_notes.md` ("Small files"): Airflow and Spark, one file per hour partition;
-  - partitioning by event hour also makes Flink's memory grow with the event-time window (the 30-day GitHub backfill
-    ran out of memory). Daily partitions or compaction remove that limit.
-- **Watch out:**
-  - a partition can still receive files for days: the CRAN job accepts events up to 7 days old, and the GitHub job
-    up to `GITHUB_MAX_AGE_DAYS`. Compact only partitions older than that, or make reruns safe;
-  - swap atomically, so readers never see both the small files and the compacted one;
-  - the Spark jobs already skip files that Flink has not finalised.
-- **Depends on:** ORCH.
-- **Done when:** compacted partitions hold one file each, row counts are equal before and after, and the job runs
-  from Airflow.
 
 ### BL-F Package activity clustering (optional)
 
