@@ -16,3 +16,5 @@ threadpoolctl==3.8.0
 skops==0.16.0
 prettytable==3.18.0
 wcwidth==0.9.5
+# GeoIP lookups (geoip.py) in DB-IP Lite .mmdb files; MaxMind's reader, with a C extension.
+maxminddb==3.3.0
