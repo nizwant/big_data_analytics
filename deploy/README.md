@@ -174,6 +174,27 @@ docker compose $E exec namenode hdfs dfs -count -h /data/raw /data/clean      # 
 
 A growing `/data/raw/cran_mirror_logs_bad` (look at `reject_reason` in its Parquet files) means the log format is not what the parser expects.
 
+### Compacting the small files
+
+Nothing schedules the compaction job yet, so run it by hand, e.g. once a week, when no other Spark job is
+running (a job that reads a partition during its swap can count rows twice). It merges each hour partition
+that ended at least 2 hours ago into one file; see `README.md` (Spark) for what it does. The job's code is in
+the image `bigdata/spark`, so build it once after pulling a change; the running Spark containers keep the old
+image until they are recreated, which this job does not need.
+
+```sh
+docker compose $E build spark-compact-hdfs                                                      # after a pull
+docker compose $E --profile spark-jobs run --rm --no-deps -e COMPACT_DRY_RUN=1 spark-compact-hdfs   # preview
+docker compose $E --profile spark-jobs run --rm --no-deps spark-compact-hdfs
+docker compose $E exec namenode hdfs dfs -count -h /data/raw /data/clean                        # files before/after
+```
+
+The first run on a VM merges everything since the start, so it takes longer than the next ones. The last log
+line gives the files merged and the reduction. If a run is killed, the next run refuses to start while
+`/data/.compaction/lock` exists. When no compaction is running, delete it
+(`docker compose $E exec namenode hdfs dfs -rm /data/.compaction/lock`) and run again: the new run first
+finishes the swaps the killed run had journaled.
+
 ## Changing a running stack
 
 Pull, then touch only what changed (this Compose version recreates everything it is given, so name services):

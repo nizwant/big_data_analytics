@@ -35,6 +35,13 @@ The stack includes:
   docker compose exec cassandra cqlsh -e "SELECT country_iso, sum(downloads) AS downloads FROM cran_analytics.batch_location_daily_downloads WHERE day = '2026-12-06' GROUP BY country_iso"
   ```
 
+  `spark-compact-hdfs` (`src/spark/jobs/compact_hdfs.py`) merges the small files the Flink jobs write. Flink finalizes one file per subtask and hour partition at every checkpoint, up to 180 an hour per CRAN sink and about 19,000 a day on prod, and every file and block costs NameNode memory. In all 8 Flink zones (raw text, raw `*_bad` Parquet, clean Parquet) the job merges the finalized files of each hour partition that ended at least 2 hours ago (`COMPACT_MIN_AGE_HOURS`) into one file, `compacted-<run>-0.snappy.parquet` or `compacted-<run>-0.txt`, in the same `dt=…/hr=…` directory, so readers need no change. Parquet is rewritten by Spark with the same columns and physical types, and nothing is replaced unless the merged file holds the same rows. Raw text is joined end to end, so every line stays byte for byte as Flink wrote it. Flink's in-progress files (leading dot) are never touched. Files that arrive in an hour after it was merged (late events, a job catching up) are merged on the next run. The swap is journaled in `/data/.compaction`, so a killed run is finished by the next one, and a lock file there keeps two runs apart. Don't run Spark jobs that read these zones during a compaction: during a partition's swap they can count rows twice. Nothing schedules it yet (backlog ORCH); run it by hand, e.g. weekly (code in `src/spark/jobs/compaction.py`, tests: `cd src/spark && python -m pytest`; an integration test on a copy of the dev data, including a run killed mid-swap: `tests/compaction/run_test.sh`):
+
+  ```sh
+  docker compose --profile spark-jobs run --rm -e COMPACT_DRY_RUN=1 spark-compact-hdfs   # what it would merge
+  docker compose --profile spark-jobs run --rm spark-compact-hdfs
+  ```
+
   `spark-heavy-clients-poc` (`src/spark/jobs/heavy_clients_poc.py`) tests whether a model detects heavy clients (sustained traffic: at least 10 requests in at least 3 different 5-min windows of a session's first hour) better than the best single-feature rule. Session, label and feature definitions are in `src/spark/jobs/heavy_clients.py` (tests: `cd src/spark && python -m pytest`). It trains on 21 days, validates on 7, and logs the verdict to MLflow (`heavy-clients-poc`): `pass` when the model beats the rule by at least 0.02 PR-AUC with 95% confidence. Controls: `SPLIT=source_session`, `POC_CONTROL=shuffle|planted`, `SEEDS`. `dev-spark-backfill-cran-logs` loads history into HDFS, bypassing Flink; by default it builds a synthetic dev history from `example_data/cran_logs_1h.txt`, which only tests the pipeline:
 
   ```sh
