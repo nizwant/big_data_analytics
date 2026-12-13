@@ -65,7 +65,8 @@ Written 2026-12-06. "Verified" means run on the dev stack on that date; the rest
 
 - **GeoIP coverage (example_data, DB-IP Lite 2026-12):** all 6,116 public client IPs of the sample hour resolve to
   a country and ASN (IPv6 too). The unknown share (6.5% of requests) is two **private** addresses, one of them
-  (`192.168.95.3`) sending 480 of 7,420 requests, presumably an internal client of the mirror. Check on real data.
+  (`192.168.95.3`) sending 480 of 7,420 requests: the Uptime Kuma monitor, now left out of the clean data by
+  `CRAN_EXCLUDED_IPS` (see below). Check on real data.
 
 ## Tests to add to the test document of Deliverable 3
 
