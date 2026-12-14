@@ -10,7 +10,7 @@ Written 2026-12-06. "Verified" means run on the dev stack on that date; the rest
 | Milestone 2 says | Now | Where |
 |---|---|---|
 | Kafka: single node, RF 1 (topology table, status table) | Three nodes in the `ha` profile (stage/prod), all broker and KRaft controller; RF 3, `min.insync.replicas=2`. Dev stays at one node. | `docker-compose.yml` (`x-kafka`), `deploy/stage.env`, `deploy/prod.env`, `deploy/kafka_init.sh` |
-| Flink: 1 TaskManager, 7 slots (topology table, sizing) | Two identical TaskManagers in every environment, 7 slots each: 14 slots, of which the three ingest jobs take 7 (3 + 3 + 1). Each has `FLINK_TM_PROCESS_SIZE`, so one TaskManager more memory per environment: 3 GB on stage, 5 GB on prod (10 GB of TaskManagers on a 64 GB VM). | `docker-compose.yml` (`taskmanager2`) |
+| Flink: 1 TaskManager, 7 slots (topology table, sizing) | Two identical TaskManagers on stage and prod (`taskmanager2` in the `ha` profile), 7 slots each: 14 slots, of which the three ingest jobs take 7 (3 + 3 + 1). Each has `FLINK_TM_PROCESS_SIZE`, so one TaskManager more memory: 3 GB on stage, 5 GB on prod (10 GB of TaskManagers on a 64 GB VM). Dev keeps one TaskManager, like one DataNode and one Kafka node, unless `ha` is on. | `docker-compose.yml` (`taskmanager2`) |
 | Data under `/srv/bigdata/{kafka,hdfs,cassandra,airflow,poller}`, SSD/HDD split only in prose | Two roots: `SSD_DIR=/var/lib/bigdata` (Kafka, Cassandra, NameNode metadata, both Postgres databases) and `HDD_DIR=/srv/bigdata` (DataNode blocks, MLflow artifacts, poller state). The prose in "Disk layout" already described this; the env files did not. | `deploy/*.env`, `deploy/README.md` |
 | Filebeat on the mirror: work in progress | Config and install guide written and tested against a real Filebeat 8.19.0 on dev. Not yet run on the real mirror. | `deploy/filebeat/` |
 | Spark, MLflow: planned | Both running. Spark job `package_daily_downloads`; MLflow 3.18 tracking server and registry. | `src/spark/`, `src/mlflow/` |
@@ -47,7 +47,9 @@ Written 2026-12-06. "Verified" means run on the dev stack on that date; the rest
 - **Why a second TaskManager rather than more slots in one:** the stack simulates a distributed system, and two
   TaskManagers are two workers: when one dies, Flink restarts its jobs on the other, as long as that one has free slots
   (today the ingest jobs fit on one: 7 slots). Each TaskManager also has its own heap, which matters for the Parquet
-  buffers of the 30-day GitHub backfill (below). Slots are not spread evenly over the two
+  buffers of the 30-day GitHub backfill (below). The second one is in the `ha` profile, like the other extra nodes:
+  on dev it would cost up to 3 GB of a developer's machine for slots that the ingest jobs do not need (measured on
+  2026-12-14 while idle: 0.6 GB). Slots are not spread evenly over the two
   (`taskmanager.load-balance.mode: SLOTS` would do it, but it needs a JobManager restart).
 - **Why the job containers own their jobs (`src/pyflink/submit.py`) instead of the manual "stop, cancel, up":** with
   free slots a second copy of a job runs instead of waiting, and the manual order is easy to get wrong (cancelling while
@@ -100,7 +102,7 @@ Written 2026-12-06. "Verified" means run on the dev stack on that date; the rest
   version has to be checked (`deploy/README.md`, section 1).
 - **Flink job containers:** `docker restart` of a job container submits a second copy of the job; the old copy keeps
   running in the cluster (verified), so a restart without cancelling duplicates the processing if slots are free.
-  With the second TaskManager 7 of the 14 slots are free, so such a copy would now run; every start of a job
+  With the second TaskManager (stage/prod) 7 of the 14 slots are free, so such a copy would now run; every start of a job
   container therefore first cancels the copy of its job that is still running (`src/pyflink/submit.py`, jobs named
   after their script). The jobs submitted before that have no name (`insert-into_…`), so the first rollout on a VM
   cancels them by hand once (`deploy/README.md`, "First rollout of the job guard").
@@ -197,7 +199,7 @@ the output (screenshots or logs) when writing the tests.
   unit tests; the real limit is 10-30 minutes), Uptime Kuma itself.
 - Limit: it shows that a service answers and that data flows, not that the data is correct (bad-record rates are not
   checked). The check of Flink counts running jobs against `HEALTH_EXPECT_FLINK_JOBS` (3) and TaskManagers against
-  `HEALTH_EXPECT_TASKMANAGERS` (2; WARN with fewer, FAIL with none).
+  `HEALTH_EXPECT_TASKMANAGERS` (1 by default, 2 in the stage and prod env files; WARN with fewer, FAIL with none).
 
 ## Real data observations (stage, 2026-12-06)
 

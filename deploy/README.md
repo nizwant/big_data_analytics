@@ -228,9 +228,11 @@ own (old) code. To stop a job, stop its container first, then cancel the job (`d
 <kind> --cancel`, or **Cancel Job** in the Flink UI at `<host>:8081`). The kinds are `cran-logs`, `package-downloads`,
 `github`, or a job's name; `<host>` is the VM's address from the env file.
 
-There are two TaskManagers, `taskmanager` and `taskmanager2`, 7 slots each; the ingest jobs take 7 of the 14. If one
-dies, Flink restarts its jobs on the other while there are enough free slots. Changing their settings
-(`FLINK_TM_*`, `FLINK_PROPERTIES`) recreates them and restarts every job.
+On stage and prod there are two TaskManagers, `taskmanager` and `taskmanager2` (profile `ha`, set in the env file),
+7 slots each; the ingest jobs take 7 of the 14. If one dies, Flink restarts its jobs on the other while there are
+enough free slots. Dev runs only `taskmanager`, whose 7 slots the ingest jobs fill; a dev machine that needs room for
+a new job starts the second one with `COMPOSE_PROFILES=ha` (and `HEALTH_EXPECT_TASKMANAGERS=2` for the health check).
+Changing their settings (`FLINK_TM_*`, `FLINK_PROPERTIES`) recreates them and restarts every job.
 
 ### First rollout of the job guard and the second TaskManager
 
@@ -241,7 +243,7 @@ them, and recreating the containers would leave two copies of every job. Do this
 ```sh
 git pull
 docker compose $E build flink-cran-logs-job health                          # before stopping anything
-docker compose $E up -d --no-deps taskmanager2                              # 14 slots; nothing restarts
+docker compose $E up -d --no-deps taskmanager2                              # profile ha from the env file; 14 slots; nothing restarts
 docker compose $E --profile github stop flink-cran-logs-job flink-cran-package-downloads-job flink-github-events-job
 for kind in cran-logs package-downloads github; do deploy/flink_job_id.sh <host>:8081 $kind --cancel; done
 docker compose $E --profile github up -d --no-deps flink-cran-logs-job flink-cran-package-downloads-job flink-github-events-job

@@ -231,10 +231,58 @@ unrelated to this effort
 **Assistant:** Added Part 1 from the 6 Dec session and left out its unrelated project-status question. Shortened the
 speed-layer PoC part of 14 Dec to the question that started this work. Left the change uncommitted for review.
 
+---
+
+**User:** who setup the original 7 number of slots and why they chosed this number, what was reasoning?
+
+**Assistant:** From git and the team's conversation logs:
+- **ZetrextJG set 6 slots** (`e6fc2f1`, 22 Nov) when the second CRAN job was added, "so both jobs fit". Each CRAN job
+  runs at parallelism 3 because every topic has 3 partitions. A drop to 3 slots the same day, to save RAM, left the
+  downloads job without slots (RUNNING, tasks never started), so it went back to 6.
+- **Aleks Kapich raised it to 7** (`0a5acfe`, 22 Nov) for the GitHub job, which is submitted with `-p 1`. The only
+  recorded reason is the compose comment "The two CRAN jobs take 3 slots each, the GitHub job 1". Why that job uses
+  parallelism 1 is not written down.
+- So 7 is the sum of the jobs' parallelism, never sized to CPU cores (the Flink containers have no CPU limit).
+
+**User:** why couldnt we increase the slots numnber as well?
+
+**Assistant:** Nothing prevents it, but a slot is only a count; what the extra jobs need is memory.
+- **CPU:** more slots add none.
+- **Heap:** the slots of a TaskManager share one heap (~2.2 GB on prod), which the 30-day backfill already
+  stretched. `FLINK_TM_PROCESS_SIZE` would have to grow with the slots.
+- **Managed memory:** split per slot: ~62 MB on prod at 7 slots, ~31 MB at 14. Python UDF workers, which SL-1 may
+  need, use it.
+- **For it:** failover headroom. Once SL-1 jobs take more than 7 slots, a dead TaskManager leaves jobs waiting.
+- **Recommendation:** keep 7 for now; when SL-1 needs room, first run the CRAN jobs at parallelism 1 (frees 4 slots,
+  a third of the small files), then raise slots and memory together.
+
+**User:** won't it be hard on dev to run two taskmanagers?
+
+**Assistant:** Measured on this machine (30 GB, 12 cores): `taskmanager` with all 7 job slots 1.49 GiB, `taskmanager2`
+idle 0.59 GiB and 0.2% CPU. Flink does not spread the slots, so the second one stays idle. Worst case each may
+grow to 3 GB on dev. A teammate's 15 GB machine was already swapping on 22 Nov. Offered to put `taskmanager2` behind
+a profile, like `datanode2/3` behind `ha`.
+
+**User:** yes please lets do it
+
+**Assistant:**
+- **`taskmanager2` is now in the `ha` profile,** like the extra Kafka nodes, DataNodes and Spark workers.
+  - Dev runs one TaskManager unless `COMPOSE_PROFILES=ha` is set.
+  - Stage and prod get `ha` from their env files, so nothing changes there. Checked with `docker compose config`:
+    both still have `taskmanager2`, and prod keeps 5 GB each.
+- **Health:** `HEALTH_EXPECT_TASKMANAGERS` defaults to 1 in compose and is 2 in `stage.env` and `prod.env`, like the
+  DataNode count.
+- **Checked on dev:** with the default, health showed "2/1 TaskManagers" OK; with `taskmanager2` stopped, "1/1",
+  OK, and the three jobs RUNNING on one TaskManager.
+- **The integration test** now starts `taskmanager2` and sets the health check to 2 when they are missing.
+- **Docs:** README, `deploy/README.md`, BACKLOG (SL-1: dev has no free slot without `ha`) and the Milestone 3 notes
+  updated.
+- **Not pushed;** left for review together with this log.
+
 Open:
 - The first rollout on stage and prod (`deploy/README.md`, "First rollout of the job guard"). It must come before
   any Flink job container there is recreated.
-- Application Mode and parallelism 1 for the CRAN jobs (Part 1) are not in BACKLOG.md.
+- Application Mode (Part 1) is not in BACKLOG.md; parallelism 1 for the CRAN jobs is mentioned under SL-1.
 - SL-1, the speed-layer PoC: questions 1–3 still need answers. The data notes are in BACKLOG.md under SL-1.
 - The test logs in `deliverables/test_logs/flink_restart/` are ignored by git (`*.log`).
 - On dev, the NameNode, the Schema Registry, the log generator and the three Flink jobs are still running.

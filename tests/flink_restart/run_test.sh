@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Integration test of the two TaskManagers and of the job guard (src/pyflink/submit.py), on a started dev stack
 # with the three Flink jobs running from this branch (`--profile github` for the GitHub job; the poller is not
-# needed) and the log generator on (deploy/dev_start_logs.sh). Steps:
+# needed) and the log generator on (deploy/dev_start_logs.sh). The test starts taskmanager2 (profile ha) if it is
+# not running, and recreates the health service with HEALTH_EXPECT_TASKMANAGERS=2 if it expects fewer. Steps:
 #   1. preflight: 2 TaskManagers, 14 slots, one RUNNING job per name, /health/flink OK;
 #   2. `docker compose restart` of a job container: the old copy is cancelled before the new one is submitted;
 #   3. `up -d --no-deps --force-recreate` of a job container: the same;
@@ -20,7 +21,7 @@ cd "$(dirname "$0")/../.."
 FLINK=${FLINK:-localhost:8081}
 HEALTH=${HEALTH:-localhost:8099}
 LOGS=deliverables/test_logs/flink_restart
-DC=(docker compose --profile github)
+DC=(docker compose --profile github --profile ha)
 WORK=$(mktemp -d)
 mkdir -p "$LOGS"
 rm -f "$LOGS"/*.log
@@ -82,6 +83,17 @@ MONITOR=$!
 trap 'kill $MONITOR 2>/dev/null; docker rm -f flink-restart-test-legacy-submit >/dev/null 2>&1; rm -rf "$WORK"' EXIT
 
 step preflight "2 TaskManagers, 14 slots, one RUNNING job per name"
+if [[ $(overview taskmanagers) -lt 2 ]]; then
+  log "starting taskmanager2 (profile ha)"
+  "${DC[@]}" up -d --no-deps taskmanager2 2>&1 | tee -a "$LOGS/summary.log"
+  wait_until 180 bash -c "[[ \$(curl -fsS http://$FLINK/overview | python3 -c 'import json,sys; print(json.load(sys.stdin)[\"taskmanagers\"])') -eq 2 ]]" \
+    || fail "taskmanager2 did not register"
+fi
+if ! health_flink | grep -q "/2 TaskManagers"; then
+  log "recreating health with HEALTH_EXPECT_TASKMANAGERS=2 (was: $(health_flink))"
+  HEALTH_EXPECT_TASKMANAGERS=2 docker compose up -d --no-deps health 2>&1 | tee -a "$LOGS/summary.log"
+  wait_until 60 bash -c "curl -s http://$HEALTH/health/flink | grep -q '/2 TaskManagers'" || fail "health did not come back"
+fi
 wait_until 180 all_running || fail "the three jobs are not RUNNING once each: $(jobs_live)"
 [[ $(overview taskmanagers) -eq 2 && $(overview slots-total) -eq 14 ]] || fail "expected 2 TaskManagers and 14 slots"
 jobs_live | tee -a "$LOGS/summary.log"

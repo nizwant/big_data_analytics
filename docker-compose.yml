@@ -24,7 +24,7 @@ x-flink: &flink
       taskmanager.memory.task.off-heap.size: ${FLINK_TM_OFFHEAP_SIZE:-0m}
       # Managed memory is for RocksDB and Python UDFs, which these SQL jobs do not use; 0.4 is Flink's default.
       taskmanager.memory.managed.fraction: ${FLINK_TM_MANAGED_FRACTION:-0.4}
-      # Per TaskManager (there are two). The two CRAN jobs take 3 slots each, the GitHub job 1.
+      # Per TaskManager (two with the ha profile). The two CRAN jobs take 3 slots each, the GitHub job 1.
       taskmanager.numberOfTaskSlots: 7
       parallelism.default: 3
       state.checkpoints.dir: hdfs://namenode:8020/flink/checkpoints
@@ -227,10 +227,8 @@ services:
       retries: 10
       start_period: 30s
 
-  # Two TaskManagers in every environment, identical: 7 slots each and FLINK_TM_PROCESS_SIZE
-  # each (3 GB by default, 5 GB in prod.env), see FLINK_PROPERTIES above. The ingest jobs take
-  # 7 of the 14 slots (3 + 3 + 1). The free slots are for new jobs, and for the jobs of a
-  # TaskManager that dies, as long as the other one has room for them.
+  # 7 slots and FLINK_TM_PROCESS_SIZE per TaskManager (3 GB by default, 5 GB in prod.env), see
+  # FLINK_PROPERTIES above. The ingest jobs take 7 slots (3 + 3 + 1), all of one TaskManager.
   taskmanager: &taskmanager
     <<: *flink
     command: ["taskmanager"]
@@ -238,8 +236,12 @@ services:
       jobmanager:
         condition: service_healthy
 
+  # Only with the ha profile (stage/prod, or dev with COMPOSE_PROFILES=ha): 14 slots, 7 free for
+  # new jobs and for the jobs of a TaskManager that dies, while the other one has room for them.
+  # Dev runs one TaskManager unless a new job needs the slots.
   taskmanager2:
     <<: *taskmanager
+    profiles: [ha]
 
   # Submits the job and stays attached; if the job or JobManager dies, the container
   # restarts and resubmits it. Every start first cancels a copy of the job that is still
@@ -749,8 +751,7 @@ services:
       HEALTH_EXPECT_DATANODES: ${HEALTH_EXPECT_DATANODES:-1}
       HEALTH_EXPECT_SPARK_WORKERS: ${HEALTH_EXPECT_SPARK_WORKERS:-1}
       HEALTH_EXPECT_FLINK_JOBS: ${HEALTH_EXPECT_FLINK_JOBS:-3}
-      # taskmanager and taskmanager2, in every environment.
-      HEALTH_EXPECT_TASKMANAGERS: ${HEALTH_EXPECT_TASKMANAGERS:-2}
+      HEALTH_EXPECT_TASKMANAGERS: ${HEALTH_EXPECT_TASKMANAGERS:-1}
       # Checks of services or topics that are not running here, e.g. before start_github.sh:
       # HEALTH_SKIP=topic-github_repo_updates,topic-github_repo_updates_clean
       HEALTH_SKIP: ${HEALTH_SKIP:-}
