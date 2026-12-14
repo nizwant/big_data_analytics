@@ -92,6 +92,8 @@ def main() -> None:
     t_env = TableEnvironment.create(EnvironmentSettings.in_streaming_mode())
     config = t_env.get_config()
     config.set("table.local-time-zone", "UTC")
+    # submit.py finds the job by this name, to cancel an old copy before submitting this one.
+    config.set("pipeline.name", os.path.splitext(os.path.basename(__file__))[0])
     config.set("execution.checkpointing.interval", f"{CHECKPOINT_INTERVAL_S} s")
 
     source_columns = ",\n            ".join(f"{n} {t}" for n, t in SOURCE_COLUMNS)

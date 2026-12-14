@@ -11,7 +11,7 @@ except the offsets it samples to see whether data still arrives. No Docker socke
   GET /live             200 as long as this process runs (the container's own health check)
 
 Answer: 200 and the first line `OK` when everything checked is fine, 200 and `WARN ...` when it works but
-is degraded (a broker or DataNode missing, a partition below its replica count, a duplicate Flink job), 503
+is degraded (a broker, DataNode or TaskManager missing, a partition below its replica count, a duplicate Flink job), 503
 and `FAIL ...` when something is down. Add `?strict=1` to answer 503 on WARN too. In Uptime Kuma: an HTTP
 monitor on /health alerts on FAIL only; one on /health?strict=1 also alerts when something is degraded.
 
@@ -47,6 +47,7 @@ class Config:
     expect_datanodes: int = field(default_factory=lambda: int(_env("HEALTH_EXPECT_DATANODES", "1")))
     flink_url: str = field(default_factory=lambda: _env("HEALTH_FLINK_URL", "http://jobmanager:8081"))
     expect_flink_jobs: int = field(default_factory=lambda: int(_env("HEALTH_EXPECT_FLINK_JOBS", "3")))
+    expect_taskmanagers: int = field(default_factory=lambda: int(_env("HEALTH_EXPECT_TASKMANAGERS", "1")))
     spark_url: str = field(default_factory=lambda: _env("HEALTH_SPARK_URL", "http://spark-master:8080"))
     expect_spark_workers: int = field(default_factory=lambda: int(_env("HEALTH_EXPECT_SPARK_WORKERS", "1")))
     cassandra: str = field(default_factory=lambda: _env("HEALTH_CASSANDRA", "cassandra:9042"))
@@ -147,13 +148,15 @@ def check_flink(cfg):
     running = sum(1 for j in jobs if j["state"] == "RUNNING")
     troubled = sum(1 for j in jobs if j["state"] in ("RESTARTING", "FAILING", "RECONCILING"))
     tms = overview.get("taskmanagers", 0)
-    detail = f"{running}/{cfg.expect_flink_jobs} jobs running, {tms} TaskManagers, {overview.get('slots-available', '?')} free slots"
+    detail = (f"{running}/{cfg.expect_flink_jobs} jobs running, {tms}/{cfg.expect_taskmanagers} TaskManagers, "
+              f"{overview.get('slots-available', '?')} free slots")
     if tms < 1 or running < cfg.expect_flink_jobs:
         raise CheckFailed(detail + (f", {troubled} restarting" if troubled else ""))
     # Finished, failed and cancelled jobs stay in the list as history; only live ones count.
     if running > cfg.expect_flink_jobs:
         return WARN, detail + " (more than expected: a job submitted twice?)"
-    return (WARN if troubled else OK), detail + (f", {troubled} restarting" if troubled else "")
+    # A missing TaskManager is a WARN while the jobs still fit on the others.
+    return (WARN if troubled or tms < cfg.expect_taskmanagers else OK), detail + (f", {troubled} restarting" if troubled else "")
 
 
 def check_spark(cfg):
