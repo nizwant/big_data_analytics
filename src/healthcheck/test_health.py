@@ -78,6 +78,18 @@ def test_flink_jobs(monkeypatch, states, expected):
         assert h.check_flink(c)[0] == expected
 
 
+@pytest.mark.parametrize("tms,expected", [(2, h.OK), (3, h.OK), (1, h.WARN), (0, "fail")])
+def test_flink_taskmanagers(monkeypatch, tms, expected):
+    fake_http(monkeypatch, {"/jobs/overview": jobs(*["RUNNING"] * 3), "/overview": {"taskmanagers": tms, "slots-available": 7}})
+    c = cfg(expect_flink_jobs=3, expect_taskmanagers=2)
+    if expected == "fail":
+        with pytest.raises(h.CheckFailed):
+            h.check_flink(c)
+    else:
+        status, detail = h.check_flink(c)
+        assert status == expected and f"{tms}/2 TaskManagers" in detail
+
+
 def test_hdfs(monkeypatch):
     def state(live, dead):
         return {"beans": [{"NumLiveDataNodes": live, "NumDeadDataNodes": dead}]}

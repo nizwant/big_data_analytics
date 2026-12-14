@@ -24,7 +24,7 @@ x-flink: &flink
       taskmanager.memory.task.off-heap.size: ${FLINK_TM_OFFHEAP_SIZE:-0m}
       # Managed memory is for RocksDB and Python UDFs, which these SQL jobs do not use; 0.4 is Flink's default.
       taskmanager.memory.managed.fraction: ${FLINK_TM_MANAGED_FRACTION:-0.4}
-      # The two CRAN jobs take 3 slots each, the GitHub job 1.
+      # Per TaskManager (there are two). The two CRAN jobs take 3 slots each, the GitHub job 1.
       taskmanager.numberOfTaskSlots: 7
       parallelism.default: 3
       state.checkpoints.dir: hdfs://namenode:8020/flink/checkpoints
@@ -227,9 +227,10 @@ services:
       retries: 10
       start_period: 30s
 
-  # Two TaskManagers in every environment, 7 slots and 3 GB each (FLINK_PROPERTIES above).
-  # The ingest jobs take 7 slots (3 + 3 + 1), so the other 7 are free for new jobs, and for
-  # the jobs of a TaskManager that dies while there is room for them on the other one.
+  # Two TaskManagers in every environment, identical: 7 slots each and FLINK_TM_PROCESS_SIZE
+  # each (3 GB by default, 5 GB in prod.env), see FLINK_PROPERTIES above. The ingest jobs take
+  # 7 of the 14 slots (3 + 3 + 1). The free slots are for new jobs, and for the jobs of a
+  # TaskManager that dies, as long as the other one has room for them.
   taskmanager: &taskmanager
     <<: *flink
     command: ["taskmanager"]
@@ -748,6 +749,8 @@ services:
       HEALTH_EXPECT_DATANODES: ${HEALTH_EXPECT_DATANODES:-1}
       HEALTH_EXPECT_SPARK_WORKERS: ${HEALTH_EXPECT_SPARK_WORKERS:-1}
       HEALTH_EXPECT_FLINK_JOBS: ${HEALTH_EXPECT_FLINK_JOBS:-3}
+      # taskmanager and taskmanager2, in every environment.
+      HEALTH_EXPECT_TASKMANAGERS: ${HEALTH_EXPECT_TASKMANAGERS:-2}
       # Checks of services or topics that are not running here, e.g. before start_github.sh:
       # HEALTH_SKIP=topic-github_repo_updates,topic-github_repo_updates_clean
       HEALTH_SKIP: ${HEALTH_SKIP:-}
