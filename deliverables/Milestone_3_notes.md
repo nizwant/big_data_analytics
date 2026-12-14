@@ -16,6 +16,7 @@ Written 2026-12-06. "Verified" means run on the dev stack on that date; the rest
 | Spark, MLflow: planned | Both running. Spark job `package_daily_downloads`; MLflow 3.18 tracking server and registry. | `src/spark/`, `src/mlflow/` |
 | `deploy/start_logs.sh` in the deployment procedure and in the test setup | Renamed `deploy/dev_start_logs.sh` (dev only). The Spark backfill service is now `dev-spark-backfill-cran-logs`. | `deploy/`, `docker-compose.yml` |
 | Flink Kafka clients with default settings | Sinks write with `acks=all`, idempotent producers, 50 ms batching and lz4, at least once; sources have client-id prefixes; every client takes the full broker list. | `src/pyflink/kafka_options.py` |
+| GeoIP enrichment (country, city): planned | Implemented in the **batch layer** only: the monthly Airflow DAG `geoip_refresh` loads DB-IP Lite (city and ASN, CC BY 4.0) into HDFS `/data/ref/geoip`; the Spark job `geo_daily_downloads` geolocates the distinct client IPs and writes the views `batch_location_daily_downloads` (country, region, city) and `batch_network_daily_downloads` (ASN). Adds region and ASN to the planned country and city. The clean topics, the Avro schemas and the Flink jobs are unchanged. | `src/airflow/dags/geoip_refresh.py`, `src/spark/jobs/geoip.py`, `src/spark/jobs/geo_daily_downloads.py`, `deploy/cassandra_init.sh` |
 
 ## Decisions and their reasons (for "justification of changes")
 
@@ -41,12 +42,42 @@ Written 2026-12-06. "Verified" means run on the dev stack on that date; the rest
   jobs already resume from the Kafka offsets committed at their last checkpoint, as after a JobManager restart; what is
   lost is the GitHub job's deduplication state (48 h), so a repeat that reaches it right after a restart is let through.
 
+- **Why GeoIP in Spark, not at Flink ingest:** the ingest job is SQL only (a lookup needs a Python UDF and the
+  database on the TaskManager), all 7 slots are taken, and a geo column would be a clean-schema change in both
+  Flink jobs and both `.avsc` files, which waits for real data (above). The database changes monthly, and a batch
+  view is simply recomputed with the new one; Milestone 2 had already kept the raw IP for this. Only the distinct
+  IPs are looked up, and the `.mmdb` files reach the executors from HDFS (`addFile`), not from the image.
+- **Why the geo views are truncated on every run:** a newer snapshot can move an address to another city or
+  network, which would leave rows under the old keys; the tables are empty for the seconds of the rewrite.
+
+- **Compaction keeps the hourly layout (`dt/hr`, one file per hour):** readers (the Spark jobs, the e2e tests) and the
+  partition columns stay as they are. One hour of CRAN data is a few MB, so daily files would be closer to the HDFS block
+  size, but they would change the layout every reader relies on. 24 files a day per zone instead of up to 4,300 is
+  enough for the NameNode.
+- **Compaction merges the files it listed, not "closed" hours:** an hour never closes for good. The CRAN job accepts
+  events up to 7 days old and the GitHub job up to `GITHUB_MAX_AGE_DAYS`, both relative to Kafka arrival, and a job
+  catching up after downtime writes into even older hours. So a run deletes exactly the files it merged, and a file
+  that lands later is merged on the next run. A run never touches Flink's in-progress files (leading dot), so it is
+  safe while the Flink jobs write.
+- **Raw text is joined end to end, not rewritten:** the raw zone keeps lines byte for byte (Milestone 2), and joining
+  the files keeps every byte in the order Flink wrote them. Parquet is rewritten by Spark with the same columns and
+  physical types (INT96 timestamps), and a partition is swapped only if the merged file holds the same rows
+  (counts per partition and a multiset comparison).
+- **Crash safety:** a journal in HDFS lists every partition's moves and sources before the swap, so the next run
+  finishes a run that was killed; a lock file keeps two runs from merging the same files. The unit tests kill a run
+  at every file-system operation in turn and check that the next run leaves each hour's data exactly once.
+- **Limit:** a reader that lists a partition during its swap (one rename and the deletes, milliseconds) can see the
+  merged file and its sources together. HDFS has no atomic multi-file operation, so batch jobs must not run during a
+  compaction; when Airflow schedules them, one DAG has to run them one after the other.
+
 ## Facts worth a table or a paragraph
 
 - **Small files:** Flink finalizes one Parquet file per subtask at every checkpoint, which is 180 files per hour
   per sink (measured: 183 files in one hour partition). About 19,000 files a day on prod (an estimate), so about
   7 million a year. The NameNode metadata on disk was 9 MB for 4,500 files; the extrapolation to a year is an
-  estimate. A periodic compaction (Airflow and Spark, one file per hour partition) is planned.
+  estimate. Compaction (2026-12-13): the Spark job `compact_hdfs.py` merges each hour partition of the 8 Flink zones
+  into one file (decisions below; results under "Tests to add"). Not scheduled yet: Airflow cannot submit Spark
+  jobs (backlog ORCH), so it is run by hand.
 - **Heavy-client PoC (business case B):** a logistic regression and a gradient boosting model against the best
   single-feature rule, on 28 session features, MLflow experiment `heavy-clients-poc`. On the **synthetic** dev
   history the gradient boosting model scores PR-AUC 1.000, which is not credible (the history replays one hour of
@@ -60,6 +91,11 @@ Written 2026-12-06. "Verified" means run on the dev stack on that date; the rest
   With the second TaskManager 7 of the 14 slots are free, so such a copy would now run; every start of a job
   container therefore first cancels the copy of its job that is still running (`src/pyflink/submit.py`, jobs named
   after their script).
+
+- **GeoIP coverage (example_data, DB-IP Lite 2026-12):** all 6,116 public client IPs of the sample hour resolve to
+  a country and ASN (IPv6 too). The unknown share (6.5% of requests) is two **private** addresses, one of them
+  (`192.168.95.3`) sending 480 of 7,420 requests: the Uptime Kuma monitor, now left out of the clean data by
+  `CRAN_EXCLUDED_IPS` (see below). Check on real data.
 
 ## Tests to add to the test document of Deliverable 3
 
@@ -77,7 +113,39 @@ the output (screenshots or logs) when writing the tests.
    with all three brokers listed delivers 100 of 100 marker lines; after broker 1 returns there are no
    under-replicated partitions and no lost or duplicated lines; the Schema Registry works with the broker list.
    Not tested: two brokers down at once; the real VMs.
-3. **Existing tests to keep in sync:** `Milestone_2_Tests.tex` calls `deploy/start_logs.sh`, now
+3. **GeoIP (2026-12-06, dev stack):**
+   - **DAG `geoip_refresh`:** unpaused at creation, it ran by itself for the 2026-12-02 slot. It wrote both files to
+     HDFS through WebHDFS: city 125,263,009 bytes and ASN 9,732,632 bytes, with no `.tmp` left. A manual rerun
+     logged "exists" and downloaded nothing. Earlier, with files standing in for HDFS, the same code rejected a 404,
+     a non-mmdb file and a month with only an interrupted `.tmp`.
+   - **Job `spark-geo-daily-downloads` on the cluster:** the executor on `spark-worker1` fetched both `.mmdb` files
+     from `hdfs://namenode:8020` (`addFile`). Per-day downloads are equal in all three views: 24,493 on 2026-11-28
+     and 335 on 2026-12-06, the same as `batch_package_daily_downloads`.
+   - **Stale rows:** a rerun pinned to a copied snapshot (`GEOIP_MONTH=2026-11`) left only that snapshot's rows
+     (113 location rows, 99 network rows). A normal run afterwards restored 2026-12 everywhere.
+   - **Spot checks:** 1.1.1.1 is Cloudflare AS13335; 8.8.8.8 is Google AS15169 (Mountain View); 83.0.0.1 is
+     Orange Polska (Warsaw).
+   - **Dev data:** package downloads concentrate on cloud networks. Amazon (Ashburn) and Google lead, and one
+     Wowrack IP made 1,391 downloads in a day. This is the case the ASN view is for.
+4. **Compaction (2026-12-13, dev stack):** scripted, unlike the tests above: `tests/compaction/run_test.sh` (logs
+   in `deliverables/test_logs/compaction/`), on a copy of the dev Flink zones (5,625 files, 19 of them Flink
+   in-progress files).
+   - Dry run: 5,601 files in 202 hour partitions would become 202 files.
+   - A run killed with `kill -9` right after it staged `clean/cran_mirror_logs`: one hour fully swapped, one with
+     its merged file and 19 of its sources not yet deleted, 8 untouched; the lock and the journal were left behind.
+   - The next run refused to start (exit code 2) while the lock existed. With the lock deleted, it replayed the
+     journal, compacted the other zones, and left no work files.
+   - An independent comparison with a snapshot taken before (`tests/compaction/verify.py`) found no difference:
+     text files are the sources joined byte for byte in modification-time order (67 MB); Parquet holds the same
+     rows (175,181), the same schema and the same physical types (INT96 timestamps); in-progress files and
+     single-file hours unchanged.
+   - Late files: a Flink file copied into two merged hours (text and Parquet) was merged into one file per hour
+     by the next run, again without differences.
+   - Unit tests (`src/spark/tests/test_compaction.py`, 63): planning, late and mid-run files, the lock, and a run
+     killed at every one of its file-system operations in turn, each followed by a run that must leave every hour's
+     data exactly once. Not tested: compaction while the Flink jobs write (stopped on dev), and the size of a first
+     run on prod.
+5. **Existing tests to keep in sync:** `Milestone_2_Tests.tex` calls `deploy/start_logs.sh`, now
    `deploy/dev_start_logs.sh`.
 
 ## Monitoring (added 2026-12-06)
@@ -92,3 +160,28 @@ the output (screenshots or logs) when writing the tests.
   unit tests; the real limit is 10-30 minutes), Uptime Kuma itself.
 - Limit: it shows that a service answers and that data flows, not that the data is correct (bad-record rates are not
   checked). The check of Flink counts running jobs against `HEALTH_EXPECT_FLINK_JOBS` (3).
+
+## Real data observations (stage, 2026-12-06)
+
+- Filebeat on the mirror delivers lines in the expected common format; the Flink jobs parse them (no rejected lines in the first ~10 minutes, about 240 raw lines).
+- Requests from `192.168.95.3` are the Uptime Kuma health monitor of the mirror (per the team), not clients. They must be filtered out before counting clients or training the heavy-client model; the Flink job `cran_logs_ingest.py` now leaves addresses in `CRAN_EXCLUDED_IPS` (set to this one in the env files) out of the clean topic and clean Parquet files; the raw topic and raw files keep them, and they are not counted as rejects. Verified on dev: of 725 raw lines after a restart 43 were from this address, and none of 1,151 clean rows (an address that was not excluded appeared 16 times, so the check can see addresses in the Avro bytes). Only exact addresses are matched, and the Spark backfill job does not apply the filter. Rows written before the restart (on stage and in dev history) still contain it. Mention in the data quality section.
+
+## 30-day GitHub backfill and Flink memory (2026-12-06)
+
+- GitHub returns at most 90 days and 300 events per timeline, only on the poller's first poll of it (later polls return
+  only new events); the poller has no age setting. So the first poll is the only chance to get history, and the Flink
+  job's `MAX_AGE_DAYS` decides how much of it is kept (older events go to `github_repo_updates_bad` as `stale_timestamp`).
+  On prod it is 30 for the first sweep, then 7 again (`GITHUB_MAX_AGE_DAYS`); the Kafka retention of the data topics follows
+  (`KAFKA_RETENTION_DAYS`, applied by `deploy/kafka_init.sh` without a restart).
+- Measured on dev with a replay of 26,047 raw events through a copy of the job (separate topics, group and HDFS path):
+  7 days: 178 hour-partitions, runs without errors. 30 days: 744 partitions (one open Parquet file each) and the job fails.
+  First with `OutOfMemoryError: Java heap space` (Parquet page buffers per open file; fixed with 64 KiB pages,
+  `GITHUB_PARQUET_PAGE_SIZE`), then `Direct buffer memory` (HDFS client and Snappy buffers; fixed with 1 GB task off-heap).
+  The default TaskManager had only a 435 MB task heap once off-heap was added, because 40% of Flink's memory is "managed"
+  and these SQL jobs do not use it; with `managed.fraction` 0.1 and a 5 GB process the heap is 2.2 GB. After that the replay
+  consumed all 36,576 messages (lag 0) with 3 completed checkpoints and no failures. Not tested: the default page size with
+  the larger TaskManager, and the real first poll (a replay delivers everything at once, so it is a harsher case in one
+  checkpoint but the real one arrives over one to two hours).
+- Design consequence worth a sentence in the report: the clean Parquet layout partitions by event hour (`dt/hr`), so memory
+  grows with the width of the event-time window, not with the data volume; a daily partition would remove this limit. The
+  compaction job does not: it merges files after Flink has written them, so Flink still opens one file per event hour. Same issue exists for the CRAN log job, but its events are close to arrival time, so only a few partitions are open.

@@ -9,6 +9,10 @@ read-only ones:
 ```sh
 E="--env-file deploy/prod.env --env-file deploy/prod.secrets.env"     # stage: stage.env, stage.secrets.env
 ```
+For stage:
+```sh
+E="--env-file deploy/stage.env --env-file deploy/stage.secrets.env"     # stage: stage.env, stage.secrets.env
+```
 
 ## 1. Once per VM
 
@@ -57,8 +61,29 @@ AIRFLOW_FERNET_KEY=$(python3 -c 'import base64, os; print(base64.urlsafe_b64enco
 MLFLOW_DB_PASSWORD=$(openssl rand -hex 16)
 EOF
 chmod 600 deploy/prod.secrets.env
+```
 
-# GitHub token (fine-grained, public repositories read-only), read when the airflow and poller containers are created
+**Each VM gets its own secrets:** run this block on stage as well, with `stage.secrets.env` as the file name
+(`E` must name the same file). Do not copy prod's file: a leaked stage file would then open prod, and nothing
+needs the values to match, because each VM's Postgres sets its password from its own file when it first starts.
+Use a separate GitHub token on stage if possible: both VMs share the 5,000 requests an hour of one token,
+and the poller's tiers are sized against that. Keep a copy of both files outside the VMs (password manager):
+the Postgres password cannot be recovered after the first start, and the Fernet key is needed to read
+encrypted values in Airflow's database.
+
+**Note for the prod to stage copy (not built yet):** `AIRFLOW_FERNET_KEY` is the one secret where a copy can matter.
+Airflow encrypts connections and variables in its metadata database with it, so a restored copy of prod's
+Airflow database is unreadable on stage unless stage uses prod's key at that moment. Do not restore that
+database. Copy the data (Kafka topics, HDFS, Cassandra) and let stage create its own Airflow state: the
+repo defines everything it needs outside the database (the GitHub token as `AIRFLOW_VAR_GITHUB_TOKEN`, the
+HDFS connection as `AIRFLOW_CONN_WEBHDFS_DEFAULT`, the DAGs as files), so a fresh Airflow database on stage
+loses only run history. Likewise the MLflow database refers to the stored artifacts: copy it together with
+`/srv/bigdata/mlflow/artifacts` or not at all.
+
+The GitHub token goes in `poller/.env` (not in git), on each VM:
+
+```sh
+# Fine-grained token, public repositories read-only; read when the airflow and poller containers are created
 cp poller/.env.example poller/.env && chmod 600 poller/.env && nano poller/.env          # set GITHUB_TOKEN=
 ```
 
@@ -102,6 +127,30 @@ it is down, the monitor sees no answer, which Uptime Kuma also reports.
 
 ## 4. GitHub data
 
+### Backfilling 30 days of GitHub events
+
+`deploy/prod.env` has the backfill values set: `KAFKA_RETENTION_DAYS=30` (the data topics keep 30 days),
+`GITHUB_MAX_AGE_DAYS=30` (the Flink job accepts events up to 30 days old, instead of 7) and larger TaskManager
+memory for it. The poller has no age setting: on its first poll of each timeline GitHub returns up to 90 days and
+at most 300 events, once, and the job keeps those from the last 30 days. **Start the poller only after these values
+are in place**, because events the job rejects as stale are not sent again (they stay in the raw topic and the raw
+HDFS files, but not in the clean data).
+
+When every timeline has had its first poll, set the values back to 7 days:
+- the poller log counts `remaining=` down to 0 once (this can take one to two hours: tier 2 is limited to 3,500 paid
+  requests an hour), and `deploy/inspect.sh $E` shows the consumer lag of `flink-github-events-ingest` near 0;
+- in `deploy/prod.env` set `KAFKA_RETENTION_DAYS=7` and `GITHUB_MAX_AGE_DAYS=7` (keep the memory values);
+- `deploy/kafka_init.sh $E` applies the retention at once, without a restart. Kafka then deletes data older than
+  7 days from the topics; the raw HDFS files and the clean data stay;
+- the job reads `GITHUB_MAX_AGE_DAYS` only when it starts: `docker compose $E --profile github stop flink-github-events-job`,
+  `deploy/flink_job_id.sh <host>:8081 github --cancel`, then
+  `docker compose $E --profile github up -d --no-deps flink-github-events-job`.
+
+Measured on dev (replay of 26,047 raw events through a copy of the job): with 7 days it wrote 178 hour-partitions;
+with 30 days, 744. Two things were needed for 30 days: the heap ran out first (Parquet page buffers, solved with
+`GITHUB_PARQUET_PAGE_SIZE`), then the off-heap memory (solved by `FLINK_TM_OFFHEAP_SIZE`, with the unused managed
+memory handed back to the heap). Changing the TaskManager settings restarts all Flink jobs, so do it before the first start.
+
 ```sh
 deploy/start_github.sh $E     # unpauses and triggers the watch-list DAG, starts the poller and its Flink job
 ```
@@ -124,6 +173,27 @@ docker compose $E exec namenode hdfs dfs -count -h /data/raw /data/clean      # 
 ```
 
 A growing `/data/raw/cran_mirror_logs_bad` (look at `reject_reason` in its Parquet files) means the log format is not what the parser expects.
+
+### Compacting the small files
+
+Nothing schedules the compaction job yet, so run it by hand, e.g. once a week, when no other Spark job is
+running (a job that reads a partition during its swap can count rows twice). It merges each hour partition
+that ended at least 2 hours ago into one file; see `README.md` (Spark) for what it does. The job's code is in
+the image `bigdata/spark`, so build it once after pulling a change; the running Spark containers keep the old
+image until they are recreated, which this job does not need.
+
+```sh
+docker compose $E build spark-compact-hdfs                                                      # after a pull
+docker compose $E --profile spark-jobs run --rm --no-deps -e COMPACT_DRY_RUN=1 spark-compact-hdfs   # preview
+docker compose $E --profile spark-jobs run --rm --no-deps spark-compact-hdfs
+docker compose $E exec namenode hdfs dfs -count -h /data/raw /data/clean                        # files before/after
+```
+
+The first run on a VM merges everything since the start, so it takes longer than the next ones. The last log
+line gives the files merged and the reduction. If a run is killed, the next run refuses to start while
+`/data/.compaction/lock` exists. When no compaction is running, delete it
+(`docker compose $E exec namenode hdfs dfs -rm /data/.compaction/lock`) and run again: the new run first
+finishes the swaps the killed run had journaled.
 
 ## Changing a running stack
 

@@ -32,6 +32,11 @@ CHECKPOINT_INTERVAL_S = int(os.environ.get("CHECKPOINT_INTERVAL_S", "60"))
 # as stale. The poller's first poll of a timeline returns up to 90 days of history; without this
 # limit the Parquet sink keeps one writer open per event hour of that history and runs out of memory.
 MAX_AGE_DAYS = int(os.environ.get("MAX_AGE_DAYS", "7"))
+# Each open Parquet writer buffers its pages in memory (1 MiB pages by default), and there is one writer
+# per event hour in the checkpoint interval. With a long MAX_AGE_DAYS (the first poll's history) that is
+# hundreds of writers, so a smaller page size (bytes, e.g. 65536) keeps the heap from running out.
+# Empty: Parquet's default.
+PARQUET_PAGE_SIZE = os.environ.get("PARQUET_PAGE_SIZE", "").strip()
 # How long seen event ids are kept for deduplication.
 DEDUP_TTL_H = int(os.environ.get("DEDUP_TTL_H", "48"))
 
@@ -176,6 +181,10 @@ def raw_text_table(name: str, path: str) -> str:
 
 
 def parquet_table(name: str, columns: str, path: str) -> str:
+    page_options = (
+        f"'parquet.page.size' = '{int(PARQUET_PAGE_SIZE)}', 'parquet.dictionary.page.size' = '{int(PARQUET_PAGE_SIZE)}',"
+        if PARQUET_PAGE_SIZE else ""
+    )
     return f"""
         CREATE TABLE {name} (
             {columns},
@@ -185,6 +194,7 @@ def parquet_table(name: str, columns: str, path: str) -> str:
             'connector' = 'filesystem',
             'path' = '{path}',
             'format' = 'parquet',
+            {page_options}
             'parquet.compression' = 'SNAPPY'
         )
     """
