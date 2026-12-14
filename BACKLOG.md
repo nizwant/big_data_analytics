@@ -17,7 +17,7 @@ Milestone 1 allocation table: a default, not an assignment.
 |---|---|---|
 | Ingest | Filebeat on the mirror → Kafka (prod since 2026-12-06); GitHub poller fed by the Airflow DAG `github_watchlist` | `deploy/filebeat/`, `poller/`, `src/airflow/dags/github_watchlist.py` |
 | Kafka | 3 brokers on stage/prod (RF 3, min ISR 2). Topics `cran_mirror_logs`, `cran_mirror_logs_clean`, `cran_mirror_package_downloads`, `github_repo_updates`, `github_repo_updates_clean`, `github_repo_list` | `docker-compose.yml`, `deploy/kafka_init.sh`, `schemas/*.avsc` |
-| Flink | 3 ingest jobs: validation, Avro, raw and clean Parquet to HDFS. All 7 TaskManager slots taken | `src/pyflink/` |
+| Flink | 3 ingest jobs: validation, Avro, raw and clean Parquet to HDFS. Two TaskManagers, 7 of 14 slots free; a job container cancels the old copy of its job when it starts | `src/pyflink/` |
 | HDFS | `/data/raw/…`, `/data/clean/…`, partitioned `dt=YYYY-MM-DD/hr=HH` | |
 | Spark | `package_daily_downloads`, `geo_daily_downloads` (both run by hand), `heavy_clients_poc` | `src/spark/jobs/` |
 | Cassandra | Keyspace `cran_analytics`: `batch_package_daily_downloads`, `batch_location_daily_downloads`, `batch_network_daily_downloads`. No `rt_*` tables | `deploy/cassandra_init.sh` |
@@ -30,8 +30,7 @@ Milestone 1 allocation table: a default, not an assignment.
 |---|---|---|---|---|
 | [OPS-1](#ops-1-merge-the-pr-stack-into-dev) | Merge the PR stack into `dev` | anyone | – | now |
 | [OPS-2](#ops-2-prod-follow-ups-from-the-first-deployment) | Prod follow-ups from the first deployment | whoever runs prod | – | now |
-| [SL-1](#sl-1-speed-layer-windowed-flink-jobs-rt_-tables-cassandra-sink) | Speed layer: windowed Flink jobs, `rt_*` tables, Cassandra sink | Jakub | SL-2 | next |
-| [SL-2](#sl-2-more-flink-slots) | More Flink slots | Łukasz | – | with SL-1 |
+| [SL-1](#sl-1-speed-layer-windowed-flink-jobs-rt_-tables-cassandra-sink) | Speed layer: windowed Flink jobs, `rt_*` tables, Cassandra sink | Jakub | – | next |
 | [ML-B](#ml-b-heavy-client--bot-detection-on-real-data) | Heavy-client / bot detection on real data | Aleks | real history | next |
 | [ORCH](#orch-airflow-runs-the-spark-jobs) | Airflow runs the Spark jobs | Mateusz | – | next |
 | [DASH](#dash-streamlit-dashboard) | Streamlit dashboard | Łukasz | partly SL-1, BL-*, ML-B | start now |
@@ -105,26 +104,30 @@ Open items from the deployment of 2026-12-06 (`conversations/zetrextjg-2026-12-0
   - new columns on a running stack need `ALTER TABLE … ADD IF NOT EXISTS` (`deploy/README.md`, "Changing a running
     stack").
 - **Watch out:**
-  - every slot is taken (SL-2);
+  - 7 of the 14 slots are free (two TaskManagers, 7 each); a job takes as many as its parallelism;
   - Python code in Flink runs on managed memory, which prod lowered to `FLINK_TM_MANAGED_FRACTION=0.1` because the
     SQL jobs do not use it, so size it again;
   - raise `HEALTH_EXPECT_FLINK_JOBS` (default 3) for every new job;
-  - deploy a job with the order in "Changing a running stack" (stop the container, cancel the job with
-    `deploy/flink_job_id.sh`, rebuild, `up -d --no-deps`), or you get two copies of the job;
+  - start a job through `src/pyflink/submit.py` and set `pipeline.name` to its script name, like the ingest jobs: the
+    container then cancels the old copy of its job when it is restarted or recreated (`deploy/README.md`, "Flink
+    jobs"); add its kind to `deploy/flink_job_id.sh`;
   - for release joins, `cran/*` repositories are not upstream releases (BL-C).
+- **Data notes from a parked PoC (2026-12-14, real data on dev):**
+  - a `cran/*` repository gets one `PushEvent` to master per CRAN publication, with no tag events, and GitHub's push
+    payload no longer lists commits, so the event does not say which version was published (take it from the
+    downloads); `cran/*` `ReleaseEvent`s are rare (8 against 222 pushes) but carry the exact CRAN version;
+  - only ~37 `cran/*` pushes a day reached dev, fewer than CRAN publishes: check on prod that the feed is complete;
+  - upstream: ~6 `ReleaseEvent`s a day on the capped dev watch-list, 93% of tags parse as `[v]X.Y(.Z)(-N)`;
+  - the mirror's sample hour has 1,866 downloads over 1,093 packages and at most 9 per package, so per-package
+    counts per minute are 0 or 1; count distinct IPs to damp crawlers;
+  - GitHub events arrive minutes to hours after `created_at` (GitHub's API latency, tier 2 polled every 5 h): use
+    `fetched_ts` as the event-time attribute and keep `event_ts` as a column, or a 1-minute watermark drops them;
+  - event-time windows give a result only after the window end plus the 1-minute watermark, so the 5–10 s target
+    needs updating aggregates on a time bucket (mini-batch) for the live tables;
+  - a resubmitted job starts without state: rebuild it by starting the Kafka sources at a timestamp (now minus the
+    longest window), which also keeps the rows' upserts identical.
 - **Done when:** the `rt_*` tables fill on stage within the latency target, a restart leaves no duplicate job, and
   the health endpoint counts the new jobs.
-
-### SL-2 More Flink slots
-
-- **Lead:** Łukasz (Docker Compose). **Taken by:**
-- **State:** one TaskManager with 7 slots (`taskmanager.numberOfTaskSlots` in the `x-flink` block of
-  `docker-compose.yml`), all used by the ingest jobs (3 + 3 + 1). On prod the TaskManager has 5,120 MB
-  (`deploy/prod.env`).
-- **To decide:** more slots in the same TaskManager, or a second TaskManager. A second one fits the
-  distributed-simulation approach better. Check the VM memory budget in Milestone 2, "Virtual machines".
-- **Note:** changing TaskManager settings restarts every Flink job.
-- **Done when:** SL-1's jobs have free slots on stage and prod.
 
 ### ML-B Heavy-client / bot detection on real data
 
@@ -310,5 +313,11 @@ Open items from the deployment of 2026-12-06 (`conversations/zetrextjg-2026-12-0
 - **Duplicate DAG run.** Unpausing `github_watchlist` creates a run for the latest 04:00 slot, and the
   `dags trigger` in `deploy/start_github.sh` queues a second one. It is harmless (cache hit) but redundant, and the
   team has not decided whether to change it.
+- **Stop Flink jobs with a savepoint.** A job container cancels the old copy of its job (`src/pyflink/submit.py`), which
+  leaves its in-progress Flink files behind (hidden; compaction skips them) and writes up to 60 s of records to the clean
+  topics again. A stop with a savepoint (not restored) would commit both; it needs a savepoint directory, its cleanup,
+  and a fallback to cancel when the stop hangs.
+- **Spread slots over the TaskManagers.** Flink fills the slots of the two TaskManagers in no particular order;
+  `taskmanager.load-balance.mode: SLOTS` spreads them, but changing it restarts the JobManager and every job.
 - **Compose recreates containers.** Docker Compose 5.5.0 recreates every container on each `docker compose up -d`,
   so rerunning `deploy/up.sh` restarts Kafka and HDFS. Check the version on the VMs (`deploy/README.md`, section 1).

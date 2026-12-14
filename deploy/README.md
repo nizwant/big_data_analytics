@@ -142,9 +142,9 @@ When every timeline has had its first poll, set the values back to 7 days:
 - in `deploy/prod.env` set `KAFKA_RETENTION_DAYS=7` and `GITHUB_MAX_AGE_DAYS=7` (keep the memory values);
 - `deploy/kafka_init.sh $E` applies the retention at once, without a restart. Kafka then deletes data older than
   7 days from the topics; the raw HDFS files and the clean data stay;
-- the job reads `GITHUB_MAX_AGE_DAYS` only when it starts: `docker compose $E --profile github stop flink-github-events-job`,
-  `deploy/flink_job_id.sh <host>:8081 github --cancel`, then
-  `docker compose $E --profile github up -d --no-deps flink-github-events-job`.
+- the job reads `GITHUB_MAX_AGE_DAYS` only when it starts: `docker compose $E --profile github up -d --no-deps
+  flink-github-events-job` recreates its container, which cancels the running job and submits it again (see
+  "Flink jobs" below; only after the "First rollout of the job guard" there).
 
 Measured on dev (replay of 26,047 raw events through a copy of the job): with 7 days it wrote 178 hour-partitions;
 with 30 days, 744. Two things were needed for 30 days: the heap ran out first (Parquet page buffers, solved with
@@ -206,7 +206,53 @@ docker compose $E up -d --no-deps <service>            # recreates just that ser
 docker compose $E up -d --no-recreate <new-service>    # a new service, nothing else touched
 ```
 
-Changes to a topic's Avro schema or to a Flink job need the job container recreated (`up -d --no-deps flink-…-job`):
-on start it cancels the copy of its job that is still running and submits the new one (`src/pyflink/submit.py`), which
-resumes from the Kafka offsets committed at the old copy's last checkpoint. New Cassandra columns need an `ALTER TABLE … ADD IF NOT EXISTS` in
+### Flink jobs
+
+Every Flink job runs in its own container (`flink-…-job`), which submits the job and stays attached to it. Each job is
+named after its script (`cran_logs_ingest`, `cran_package_downloads`, `github_events_ingest`; the Flink UI shows
+the name). Stopping, restarting or recreating a container does not stop its job in the cluster, so on every start
+the container first cancels the copy of its job that is still running, waits until it has ended, and only then submits
+(`src/pyflink/submit.py`). The new copy resumes from the Kafka offsets committed at the old copy's last checkpoint
+(up to 60 s of records are processed again: at least once). A change to a Flink job or to a topic's Avro schema is
+therefore only:
+
+```sh
+docker compose $E build flink-cran-logs-job                  # if the code changed (one image for all Flink services)
+docker compose $E up -d --no-deps flink-cran-logs-job        # the new container cancels the old job, then submits
+deploy/flink_job_id.sh <host>:8081 cran-logs                 # one id: exactly one live job of this kind
+```
+
+The same goes for settings read when a job starts, such as `CRAN_EXCLUDED_IPS` and `GITHUB_MAX_AGE_DAYS`.
+Do not cancel a job by hand while its container runs: the container sees its job end and submits it again with its
+own (old) code. To stop a job, stop its container first, then cancel the job (`deploy/flink_job_id.sh <host>:8081
+<kind> --cancel`, or **Cancel Job** in the Flink UI at `<host>:8081`). The kinds are `cran-logs`, `package-downloads`,
+`github`, or a job's name; `<host>` is the VM's address from the env file.
+
+There are two TaskManagers, `taskmanager` and `taskmanager2`, 7 slots each; the ingest jobs take 7 of the 14. If one
+dies, Flink restarts its jobs on the other while there are enough free slots. Changing their settings
+(`FLINK_TM_*`, `FLINK_PROPERTIES`) recreates them and restarts every job.
+
+### First rollout of the job guard and the second TaskManager
+
+Jobs submitted before this change have no name (they appear as `insert-into_…`), so the new containers cannot find
+them, and recreating the containers would leave two copies of every job. Do this once on each VM, naming the services
+(not `deploy/up.sh`, which would recreate the whole stack):
+
+```sh
+git pull
+docker compose $E build flink-cran-logs-job health                          # before stopping anything
+docker compose $E up -d --no-deps taskmanager2                              # 14 slots; nothing restarts
+docker compose $E --profile github stop flink-cran-logs-job flink-cran-package-downloads-job flink-github-events-job
+for kind in cran-logs package-downloads github; do deploy/flink_job_id.sh <host>:8081 $kind --cancel; done
+docker compose $E --profile github up -d --no-deps flink-cran-logs-job flink-cran-package-downloads-job flink-github-events-job
+docker compose $E up -d --no-deps health                                    # expects 2 TaskManagers (WARN with 1)
+deploy/inspect.sh $E                                                        # 2 TaskManagers, 14 slots, 3 jobs RUNNING with names
+```
+
+`deploy/flink_job_id.sh` still recognises the unnamed jobs by their plan. Afterwards the Flink UI must list exactly one
+running job per name.
+
+### Cassandra
+
+New Cassandra columns need an `ALTER TABLE … ADD IF NOT EXISTS` in
 `deploy/cassandra_init.sh`, then `deploy/cassandra_init.sh $E`.

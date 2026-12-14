@@ -10,7 +10,7 @@ Written 2026-12-06. "Verified" means run on the dev stack on that date; the rest
 | Milestone 2 says | Now | Where |
 |---|---|---|
 | Kafka: single node, RF 1 (topology table, status table) | Three nodes in the `ha` profile (stage/prod), all broker and KRaft controller; RF 3, `min.insync.replicas=2`. Dev stays at one node. | `docker-compose.yml` (`x-kafka`), `deploy/stage.env`, `deploy/prod.env`, `deploy/kafka_init.sh` |
-| Flink: 1 TaskManager, 7 slots (topology table, sizing) | Two TaskManagers in every environment, 7 slots and 3 GB each: 14 slots, of which the three ingest jobs take 7 (3 + 3 + 1). 3 GB more memory per environment. | `docker-compose.yml` (`taskmanager2`) |
+| Flink: 1 TaskManager, 7 slots (topology table, sizing) | Two identical TaskManagers in every environment, 7 slots each: 14 slots, of which the three ingest jobs take 7 (3 + 3 + 1). Each has `FLINK_TM_PROCESS_SIZE`, so one TaskManager more memory per environment: 3 GB on stage, 5 GB on prod (10 GB of TaskManagers on a 64 GB VM). | `docker-compose.yml` (`taskmanager2`) |
 | Data under `/srv/bigdata/{kafka,hdfs,cassandra,airflow,poller}`, SSD/HDD split only in prose | Two roots: `SSD_DIR=/var/lib/bigdata` (Kafka, Cassandra, NameNode metadata, both Postgres databases) and `HDD_DIR=/srv/bigdata` (DataNode blocks, MLflow artifacts, poller state). The prose in "Disk layout" already described this; the env files did not. | `deploy/*.env`, `deploy/README.md` |
 | Filebeat on the mirror: work in progress | Config and install guide written and tested against a real Filebeat 8.19.0 on dev. Not yet run on the real mirror. | `deploy/filebeat/` |
 | Spark, MLflow: planned | Both running. Spark job `package_daily_downloads`; MLflow 3.18 tracking server and registry. | `src/spark/`, `src/mlflow/` |
@@ -41,9 +41,21 @@ Written 2026-12-06. "Verified" means run on the dev stack on that date; the rest
   does not promise to restore once the query changes, and a changed job is the usual reason to recreate a container. The
   jobs already resume from the Kafka offsets committed at their last checkpoint, as after a JobManager restart; what is
   lost is the GitHub job's deduplication state (48 h), so a repeat that reaches it right after a restart is let through.
+  Cancelling also leaves the Flink files that were in progress (hidden, leading dot; compaction skips them), and the
+  records since the last checkpoint (up to 60 s) are written to the clean topics again, as with the manual cancel
+  before. A stop with a savepoint (without restoring it) would avoid both; left for later.
+- **Why a second TaskManager rather than more slots in one:** the stack simulates a distributed system, and two
+  TaskManagers are two workers: when one dies, Flink restarts its jobs on the other, as long as that one has free slots
+  (today the ingest jobs fit on one: 7 slots). Each TaskManager also has its own heap, which matters for the Parquet
+  buffers of the 30-day GitHub backfill (below). Slots are not spread evenly over the two
+  (`taskmanager.load-balance.mode: SLOTS` would do it, but it needs a JobManager restart).
+- **Why the job containers own their jobs (`src/pyflink/submit.py`) instead of the manual "stop, cancel, up":** with
+  free slots a second copy of a job runs instead of waiting, and the manual order is easy to get wrong (cancelling while
+  the container runs makes it resubmit the old code, seen on dev). Jobs are named after their script, so a container
+  finds the copy it has to cancel.
 
 - **Why GeoIP in Spark, not at Flink ingest:** the ingest job is SQL only (a lookup needs a Python UDF and the
-  database on the TaskManager), all 7 slots are taken, and a geo column would be a clean-schema change in both
+  database on the TaskManager), all 7 slots were taken (before the second TaskManager), and a geo column would be a clean-schema change in both
   Flink jobs and both `.avsc` files, which waits for real data (above). The database changes monthly, and a batch
   view is simply recomputed with the new one; Milestone 2 had already kept the raw IP for this. Only the distinct
   IPs are looked up, and the `.mmdb` files reach the executors from HDFS (`addFile`), not from the image.
@@ -90,7 +102,8 @@ Written 2026-12-06. "Verified" means run on the dev stack on that date; the rest
   running in the cluster (verified), so a restart without cancelling duplicates the processing if slots are free.
   With the second TaskManager 7 of the 14 slots are free, so such a copy would now run; every start of a job
   container therefore first cancels the copy of its job that is still running (`src/pyflink/submit.py`, jobs named
-  after their script).
+  after their script). The jobs submitted before that have no name (`insert-into_…`), so the first rollout on a VM
+  cancels them by hand once (`deploy/README.md`, "First rollout of the job guard").
 
 - **GeoIP coverage (example_data, DB-IP Lite 2026-12):** all 6,116 public client IPs of the sample hour resolve to
   a country and ASN (IPv6 too). The unknown share (6.5% of requests) is two **private** addresses, one of them
@@ -145,7 +158,31 @@ the output (screenshots or logs) when writing the tests.
      killed at every one of its file-system operations in turn, each followed by a run that must leave every hour's
      data exactly once. Not tested: compaction while the Flink jobs write (stopped on dev), and the size of a first
      run on prod.
-5. **Existing tests to keep in sync:** `Milestone_2_Tests.tex` calls `deploy/start_logs.sh`, now
+5. **Flink job restarts and the second TaskManager (2026-12-14, dev stack):** scripted,
+   `tests/flink_restart/run_test.sh` (logs in `deliverables/test_logs/flink_restart/`). A monitor polled the
+   JobManager every 2 s for the whole run: no job name ever had two live jobs.
+   - `docker compose restart flink-cran-logs-job` and `up -d --no-deps --force-recreate
+     flink-cran-package-downloads-job`: each new container logged "cancelling the running copy <id>". The old job
+     ended CANCELED before the new one was submitted, and exactly one copy was RUNNING.
+   - A job without a name (the GitHub job submitted without its `pipeline.name` line, as before the guard):
+     `deploy/flink_job_id.sh` found it by its plan. Starting the job container next to it gave **two** copies (the
+     negative control). The one-time rollout step (stop the container, `flink_job_id.sh --cancel`, up) left one
+     named copy.
+   - `taskmanager2` stopped: the JobManager saw 1 TaskManager with 7 slots; all three jobs restarted on `taskmanager`
+     (0 slots free) and `/health/flink` gave WARN "1/2 TaskManagers". Started again: 2 TaskManagers, 7 of 14 slots
+     free, OK.
+   - Data flowed afterwards: in 90 s, `cran_mirror_logs_clean` grew by 362 records and
+     `cran_mirror_package_downloads` by 108. The consumer lag was below 150 records per partition, roughly the
+     records since the last checkpoint.
+   - The documented first rollout was rehearsed by hand on dev (`rollout_rehearsal/rehearsal.log`), starting from
+     the job containers of the stack before the guard (three unnamed jobs). Result: 3 named jobs RUNNING, 2
+     TaskManagers, 7 of 14 slots free.
+   - Unit tests: `src/pyflink/test_submit.py` (9, the JobManager's REST API faked: no copy, a RUNNING or RESTARTING
+     copy, other and finished jobs left alone, a copy that never ends) and 4 new cases in
+     `src/healthcheck/test_health.py`.
+   - Not tested: the rollout on the real VMs, a JobManager restart, and a TaskManager loss with too few free slots
+     (the jobs would wait for slots).
+6. **Existing tests to keep in sync:** `Milestone_2_Tests.tex` calls `deploy/start_logs.sh`, now
    `deploy/dev_start_logs.sh`.
 
 ## Monitoring (added 2026-12-06)
@@ -155,11 +192,12 @@ the output (screenshots or logs) when writing the tests.
   one check (`/health/<name>`), JSON (`/status`). It is not in Milestone 2, which lists no uptime monitoring.
 - Verified on dev: all 8 infrastructure checks and 5 topic checks answer OK; stopping MLflow gives 503 `FAIL mlflow`
   and 200 `OK` again after the start; expecting 2 DataNodes where there is 1 gives 200 `WARN` (503 with `?strict=1`).
-  21 unit tests (`src/healthcheck/test_health.py`) cover the decision logic with fake services.
+  21 unit tests then, 25 since the TaskManager check (`src/healthcheck/test_health.py`), cover the decision logic with fake services.
 - Not tested: a broker or DataNode down on the 3-node setup, the data check on a topic that stops growing (only in the
   unit tests; the real limit is 10-30 minutes), Uptime Kuma itself.
 - Limit: it shows that a service answers and that data flows, not that the data is correct (bad-record rates are not
-  checked). The check of Flink counts running jobs against `HEALTH_EXPECT_FLINK_JOBS` (3).
+  checked). The check of Flink counts running jobs against `HEALTH_EXPECT_FLINK_JOBS` (3) and TaskManagers against
+  `HEALTH_EXPECT_TASKMANAGERS` (2; WARN with fewer, FAIL with none).
 
 ## Real data observations (stage, 2026-12-06)
 
