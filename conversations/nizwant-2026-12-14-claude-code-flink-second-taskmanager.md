@@ -278,6 +278,36 @@ a profile, like `datanode2/3` behind `ha`.
 - **Docs:** README, `deploy/README.md`, BACKLOG (SL-1: dev has no free slot without `ha`) and the Milestone 3 notes
   updated.
 - **Not pushed;** left for review together with this log.
+  - The integration test passed again, starting from one TaskManager.
+
+**User:** can we decrease the two flink that uses 3 slots to 2 slots, what are the consequenses?
+
+**Assistant:** Possible: these jobs keep no state, and a resubmitted job reads all partitions from the committed
+offsets.
+- **Parallelism 2:**
+  - one subtask reads two of the 3 partitions (a 2:1 split);
+  - throughput is no concern (2-4 requests a second);
+  - 5 slots instead of 7;
+  - about a third fewer files from those sinks.
+- **How:** set it with `-p` on the two job commands, not with `parallelism.default`, which would restart the whole
+  Flink cluster.
+- **Recommendation:** go to 1 rather than 2. 1 and 3 are the only even splits of 3 partitions, and the GitHub job
+  already runs at 1.
+
+**User:** lets change it to 1 but only on dev, and do it in this PR
+
+**Assistant:**
+- **The change:** `FLINK_CRAN_PARALLELISM` (default 1) is passed with `-p` to the two CRAN job containers.
+  `stage.env` and `prod.env` set it to 3, so stage and prod are unchanged; checked with `docker compose config`.
+- **Applied on dev:** recreating the two containers made the guard cancel the parallelism-3 copies and submit at 1.
+  The ingest jobs now take 3 slots, so one TaskManager has 4 free. The committed offsets advance on all 3 partitions,
+  and the lag is near 0.
+- **Side effect found:** `cran_mirror_logs_clean` has no key. With one producer, Kafka's sticky partitioner filled
+  one partition at a time: one partition got nothing for over 4 minutes. The downloads job does not mind, but an
+  event-time job on that topic would need `table.exec.source.idle-timeout`. This is written in the Milestone 3 notes
+  and under SL-1.
+- **Docs:** compose comments, README (text and the variable table), `deploy/README.md`, BACKLOG and the Milestone 3
+  notes (why 1 on dev and 3 on stage/prod, and what dev then no longer exercises).
 
 Open:
 - The first rollout on stage and prod (`deploy/README.md`, "First rollout of the job guard"). It must come before

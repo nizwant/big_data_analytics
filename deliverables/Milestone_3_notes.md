@@ -10,7 +10,7 @@ Written 2026-12-06. "Verified" means run on the dev stack on that date; the rest
 | Milestone 2 says | Now | Where |
 |---|---|---|
 | Kafka: single node, RF 1 (topology table, status table) | Three nodes in the `ha` profile (stage/prod), all broker and KRaft controller; RF 3, `min.insync.replicas=2`. Dev stays at one node. | `docker-compose.yml` (`x-kafka`), `deploy/stage.env`, `deploy/prod.env`, `deploy/kafka_init.sh` |
-| Flink: 1 TaskManager, 7 slots (topology table, sizing) | Two identical TaskManagers on stage and prod (`taskmanager2` in the `ha` profile), 7 slots each: 14 slots, of which the three ingest jobs take 7 (3 + 3 + 1). Each has `FLINK_TM_PROCESS_SIZE`, so one TaskManager more memory: 3 GB on stage, 5 GB on prod (10 GB of TaskManagers on a 64 GB VM). Dev keeps one TaskManager, like one DataNode and one Kafka node, unless `ha` is on. | `docker-compose.yml` (`taskmanager2`) |
+| Flink: 1 TaskManager, 7 slots (topology table, sizing) | Two identical TaskManagers on stage and prod (`taskmanager2` in the `ha` profile), 7 slots each: 14 slots, of which the three ingest jobs take 7 (3 + 3 + 1). Each has `FLINK_TM_PROCESS_SIZE`, so one TaskManager more memory: 3 GB on stage, 5 GB on prod (10 GB of TaskManagers on a 64 GB VM). Dev keeps one TaskManager, like one DataNode and one Kafka node, unless `ha` is on, and runs the two CRAN jobs at parallelism 1 (`FLINK_CRAN_PARALLELISM`), so the ingest jobs take 3 of its 7 slots. | `docker-compose.yml` (`taskmanager2`) |
 | Data under `/srv/bigdata/{kafka,hdfs,cassandra,airflow,poller}`, SSD/HDD split only in prose | Two roots: `SSD_DIR=/var/lib/bigdata` (Kafka, Cassandra, NameNode metadata, both Postgres databases) and `HDD_DIR=/srv/bigdata` (DataNode blocks, MLflow artifacts, poller state). The prose in "Disk layout" already described this; the env files did not. | `deploy/*.env`, `deploy/README.md` |
 | Filebeat on the mirror: work in progress | Config and install guide written and tested against a real Filebeat 8.19.0 on dev. Not yet run on the real mirror. | `deploy/filebeat/` |
 | Spark, MLflow: planned | Both running. Spark job `package_daily_downloads`; MLflow 3.18 tracking server and registry. | `src/spark/`, `src/mlflow/` |
@@ -51,6 +51,17 @@ Written 2026-12-06. "Verified" means run on the dev stack on that date; the rest
   on dev it would cost up to 3 GB of a developer's machine for slots that the ingest jobs do not need (measured on
   2026-12-14 while idle: 0.6 GB). Slots are not spread evenly over the two
   (`taskmanager.load-balance.mode: SLOTS` would do it, but it needs a JobManager restart).
+- **Why the CRAN jobs run at parallelism 1 on dev and 3 on stage/prod:** the 7 slots were never sized to CPU cores; they
+  are the jobs' parallelism (3 + 3 + 1), and 3 only matches the topics' 3 partitions. One subtask handles far more
+  than the mirror's 2-4 requests per second (Milestone 2 estimate). At 1 on dev the ingest jobs take 3 slots, so one
+  TaskManager leaves 4 free for new jobs, and each CRAN sink writes a third of the files (one per checkpoint and hour
+  instead of three). Stage and prod keep 3, the setting measured there. The cost: dev no longer runs the CRAN jobs
+  with several subtasks, so file counts on dev are a third of stage's, and a problem that needs several subtasks
+  shows first on stage. Values other than 1 and 3 split the 3 partitions unevenly (2 gives one subtask two of them).
+  Also, `cran_mirror_logs_clean` has no key, and with one producer Kafka's sticky partitioner fills one partition at
+  a time: on dev (2026-12-14) one partition got nothing for over 4 minutes while another got every record. The
+  downloads job does not mind, but an event-time job reading that topic would hold its watermark back on the idle
+  partition unless it sets `table.exec.source.idle-timeout`.
 - **Why the job containers own their jobs (`src/pyflink/submit.py`) instead of the manual "stop, cancel, up":** with
   free slots a second copy of a job runs instead of waiting, and the manual order is easy to get wrong (cancelling while
   the container runs makes it resubmit the old code, seen on dev). Jobs are named after their script, so a container

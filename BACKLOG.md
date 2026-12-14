@@ -17,7 +17,7 @@ Milestone 1 allocation table: a default, not an assignment.
 |---|---|---|
 | Ingest | Filebeat on the mirror → Kafka (prod since 2026-12-06); GitHub poller fed by the Airflow DAG `github_watchlist` | `deploy/filebeat/`, `poller/`, `src/airflow/dags/github_watchlist.py` |
 | Kafka | 3 brokers on stage/prod (RF 3, min ISR 2). Topics `cran_mirror_logs`, `cran_mirror_logs_clean`, `cran_mirror_package_downloads`, `github_repo_updates`, `github_repo_updates_clean`, `github_repo_list` | `docker-compose.yml`, `deploy/kafka_init.sh`, `schemas/*.avsc` |
-| Flink | 3 ingest jobs: validation, Avro, raw and clean Parquet to HDFS. Two TaskManagers on stage/prod (profile `ha`), 7 of 14 slots free; dev runs one, full; a job container cancels the old copy of its job when it starts | `src/pyflink/` |
+| Flink | 3 ingest jobs: validation, Avro, raw and clean Parquet to HDFS. Two TaskManagers on stage/prod (profile `ha`), 7 of 14 slots free; dev runs one, 4 of 7 slots free (CRAN jobs at parallelism 1); a job container cancels the old copy of its job when it starts | `src/pyflink/` |
 | HDFS | `/data/raw/…`, `/data/clean/…`, partitioned `dt=YYYY-MM-DD/hr=HH` | |
 | Spark | `package_daily_downloads`, `geo_daily_downloads` (both run by hand), `heavy_clients_poc` | `src/spark/jobs/` |
 | Cassandra | Keyspace `cran_analytics`: `batch_package_daily_downloads`, `batch_location_daily_downloads`, `batch_network_daily_downloads`. No `rt_*` tables | `deploy/cassandra_init.sh` |
@@ -105,8 +105,11 @@ Open items from the deployment of 2026-12-06 (`conversations/zetrextjg-2026-12-0
     stack").
 - **Watch out:**
   - 7 of the 14 slots are free on stage/prod (two TaskManagers, 7 each); a job takes as many as its parallelism.
-    Dev runs one TaskManager, full with the ingest jobs: start the second with `COMPOSE_PROFILES=ha` (and
-    `HEALTH_EXPECT_TASKMANAGERS=2`). Running the CRAN jobs at parallelism 1 would free 4 slots per environment;
+    Dev runs one TaskManager with the CRAN jobs at parallelism 1, so 4 of its 7 slots are free; for more, start the
+    second with `COMPOSE_PROFILES=ha` (and `HEALTH_EXPECT_TASKMANAGERS=2`);
+  - an event-time job reading `cran_mirror_logs_clean` needs `table.exec.source.idle-timeout`: the topic has no key,
+    and on dev, written by one subtask, it fills one partition at a time for minutes (idle partitions hold the
+    watermark back). `cran_mirror_package_downloads` is keyed by package, so its partitions all get data;
   - Python code in Flink runs on managed memory, which prod lowered to `FLINK_TM_MANAGED_FRACTION=0.1` because the
     SQL jobs do not use it, so size it again;
   - raise `HEALTH_EXPECT_FLINK_JOBS` (default 3) for every new job;

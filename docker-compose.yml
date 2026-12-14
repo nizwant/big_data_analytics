@@ -24,7 +24,8 @@ x-flink: &flink
       taskmanager.memory.task.off-heap.size: ${FLINK_TM_OFFHEAP_SIZE:-0m}
       # Managed memory is for RocksDB and Python UDFs, which these SQL jobs do not use; 0.4 is Flink's default.
       taskmanager.memory.managed.fraction: ${FLINK_TM_MANAGED_FRACTION:-0.4}
-      # Per TaskManager (two with the ha profile). The two CRAN jobs take 3 slots each, the GitHub job 1.
+      # Per TaskManager (two with the ha profile). Each CRAN job takes FLINK_CRAN_PARALLELISM slots (1 on dev,
+      # 3 on stage/prod), the GitHub job 1. parallelism.default applies to jobs submitted without -p.
       taskmanager.numberOfTaskSlots: 7
       parallelism.default: 3
       state.checkpoints.dir: hdfs://namenode:8020/flink/checkpoints
@@ -228,7 +229,7 @@ services:
       start_period: 30s
 
   # 7 slots and FLINK_TM_PROCESS_SIZE per TaskManager (3 GB by default, 5 GB in prod.env), see
-  # FLINK_PROPERTIES above. The ingest jobs take 7 slots (3 + 3 + 1), all of one TaskManager.
+  # FLINK_PROPERTIES above. The ingest jobs take 3 slots on dev (1 + 1 + 1) and 7 on stage/prod (3 + 3 + 1).
   taskmanager: &taskmanager
     <<: *flink
     command: ["taskmanager"]
@@ -238,7 +239,7 @@ services:
 
   # Only with the ha profile (stage/prod, or dev with COMPOSE_PROFILES=ha): 14 slots, 7 free for
   # new jobs and for the jobs of a TaskManager that dies, while the other one has room for them.
-  # Dev runs one TaskManager unless a new job needs the slots.
+  # Dev runs one TaskManager, with 4 of its 7 slots free.
   taskmanager2:
     <<: *taskmanager
     profiles: [ha]
@@ -249,7 +250,8 @@ services:
   # Fails until the topic exists (deploy/kafka_init.sh).
   flink-cran-logs-job:
     <<: *flink
-    command: ["python3", "/opt/jobs/submit.py", "-m", "jobmanager:8081", "-py", "/opt/jobs/cran_logs_ingest.py"]
+    # Parallelism: 1 on dev; 3 on stage/prod (env files), one subtask per partition of the 3-partition topic.
+    command: ["python3", "/opt/jobs/submit.py", "-m", "jobmanager:8081", "-p", "${FLINK_CRAN_PARALLELISM:-1}", "-py", "/opt/jobs/cran_logs_ingest.py"]
     environment:
       <<: *flink-env
       # Addresses left out of the clean topic and files (raw keeps them), comma separated: Uptime Kuma
@@ -273,7 +275,8 @@ services:
   # Reads cran_mirror_logs_clean, so it needs the topics and schemas from deploy/init.sh.
   flink-cran-package-downloads-job:
     <<: *flink
-    command: ["python3", "/opt/jobs/submit.py", "-m", "jobmanager:8081", "-py", "/opt/jobs/cran_package_downloads.py"]
+    # Parallelism: 1 on dev; 3 on stage/prod (env files), one subtask per partition of the 3-partition topic.
+    command: ["python3", "/opt/jobs/submit.py", "-m", "jobmanager:8081", "-p", "${FLINK_CRAN_PARALLELISM:-1}", "-py", "/opt/jobs/cran_package_downloads.py"]
     volumes:
       - ./schemas:/opt/schemas:ro
     depends_on:

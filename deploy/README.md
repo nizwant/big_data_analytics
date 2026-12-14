@@ -230,8 +230,8 @@ own (old) code. To stop a job, stop its container first, then cancel the job (`d
 
 On stage and prod there are two TaskManagers, `taskmanager` and `taskmanager2` (profile `ha`, set in the env file),
 7 slots each; the ingest jobs take 7 of the 14. If one dies, Flink restarts its jobs on the other while there are
-enough free slots. Dev runs only `taskmanager`, whose 7 slots the ingest jobs fill; a dev machine that needs room for
-a new job starts the second one with `COMPOSE_PROFILES=ha` (and `HEALTH_EXPECT_TASKMANAGERS=2` for the health check).
+enough free slots. Dev runs only `taskmanager`, and the CRAN jobs at parallelism 1 (`FLINK_CRAN_PARALLELISM`, 3 on stage/prod), so
+4 of its 7 slots are free; a dev machine that needs more room starts the second one with `COMPOSE_PROFILES=ha` (and `HEALTH_EXPECT_TASKMANAGERS=2` for the health check).
 Changing their settings (`FLINK_TM_*`, `FLINK_PROPERTIES`) recreates them and restarts every job.
 
 ### First rollout of the job guard and the second TaskManager
