@@ -1,0 +1,61 @@
+# Dashboard (Streamlit)
+
+The user-facing view of the project: the three deliverables of Milestone 1 (real-time demand, version
+adoption and lag, mirror health) plus a page on geography and networks. It reads **only Cassandra**
+(keyspace `cran_analytics`) and keeps no state. Every element reads one table; an element whose table
+does not exist yet shows which task fills it instead of a number.
+
+| Page | Question | Tables |
+|---|---|---|
+| Overview | How busy is the mirror, what is downloaded? | `batch_package_daily_downloads` |
+| Real-time demand | What is happening right now? (refresh 10 s) | `rt_mirror_minute`, `rt_top_packages`, `rt_surge_alerts`, `rt_github_releases`, `rt_heavy_share_minute` |
+| Geography & networks | Where from; cloud or consumer networks? | `batch_location_daily_downloads`, `batch_network_daily_downloads` |
+| Mirror health | Errors, load forecast, heavy clients, data quality | `batch_mirror_daily_requests`, `batch_load_forecast`, `batch_heavy_clients_daily`, `batch_data_quality`, `batch_model_runs` |
+| Version adoption | How fast is a release picked up? | `batch_release_lag`, `batch_package_version_daily` |
+
+Tables that exist today: the three `batch_*_daily_downloads` tables (`deploy/cassandra_init.sh`). The
+others are the data contract for SL-1, ML-B, BL-A, BL-C and the Phase 2 Spark jobs (`BACKLOG.md`); their
+keys and columns are in the dashboard specification.
+
+## Run
+
+In the stack (port 8501, `BIND_ADDRESS` like the other UIs):
+
+```bash
+docker compose up -d dashboard
+```
+
+Locally, from this folder:
+
+```bash
+pip install -r requirements.txt
+streamlit run app.py                              # sample data
+CASSANDRA_HOSTS=localhost streamlit run app.py    # the dev stack's Cassandra
+```
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `CASSANDRA_HOSTS` | (empty) | Comma-separated hosts; empty means sample data |
+| `CASSANDRA_PORT` | `9042` | |
+| `CASSANDRA_KEYSPACE` | `cran_analytics` | |
+| `DASHBOARD_SOURCE` | (empty) | `sample` forces the sample data even with Cassandra |
+| `SAMPLE_LOG` | `example_data/cran_logs_1h.txt` | Sample log for the sample source |
+
+## Sample data
+
+Without Cassandra (or when it is unreachable) the app runs on `example_data/cran_logs_1h.txt`. Real
+values of that hour: request mix, packages, platforms, status codes, per-minute counts (replayed on the
+real-time page so the newest minute is "now"), the heavy-client label of `src/spark/jobs/heavy_clients.py`,
+and the share of archived versions. Synthesised from it, and marked *Demo* on the page: multi-day history,
+countries, cities, networks and the forecast (a seasonal-naive baseline).
+
+## Files
+
+- `app.py`: navigation, sidebar (period, source, freshness), demo banner
+- `data.py`: data access, `CassandraSource` and `SampleSource` with the same methods
+- `theme.py`: colours, chart style, empty states
+- `views/`: one file per page
+- `static/world_110m.json`: world map for Plotly (from `sane-topojson`), so maps work without internet access
+- `tests/`: `pytest` (from this folder)
+
+IP geolocation by [DB-IP](https://db-ip.com), CC BY 4.0: the attribution is shown on the geography page.

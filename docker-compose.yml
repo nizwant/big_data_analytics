@@ -741,6 +741,32 @@ services:
   # for Kafka, Registry, HDFS, Flink, Spark, Cassandra, Airflow and MLflow; /health/data checks that
   # the topics still grow. Read-only, no volume and no secrets; see src/healthcheck/health.py.
   # Not started in tests of single services: it reports every service that is down.
+  # Streamlit dashboard, UI at <host>:8501. Reads only Cassandra (keyspace cran_analytics); a page
+  # element whose table does not exist yet says which task fills it. src/streamlit/README.md
+  dashboard:
+    build: ./src/streamlit
+    image: bigdata/dashboard
+    restart: unless-stopped
+    ports:
+      - "${BIND_ADDRESS:-127.0.0.1}:8501:8501"
+    depends_on:
+      cassandra:
+        condition: service_healthy
+    environment:
+      CASSANDRA_HOSTS: cassandra
+      CASSANDRA_KEYSPACE: cran_analytics
+      # Fallback when Cassandra is unreachable, and DASHBOARD_SOURCE=sample for a demo on sample data.
+      SAMPLE_LOG: /data/cran_logs_1h.txt
+      DASHBOARD_SOURCE: ${DASHBOARD_SOURCE:-}
+    volumes:
+      - ./example_data:/data:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8501/_stcore/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
   health:
     build: ./src/healthcheck
     image: bigdata/health
