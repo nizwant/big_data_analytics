@@ -172,7 +172,7 @@ def test_freshness_quiet_topic_right_after_start_is_ok():
 
 
 def make_health(results):
-    c = cfg(skip={"kafka", "registry", "hdfs", "flink", "spark", "cassandra", "airflow", "mlflow"}, topics="")
+    c = cfg(skip={"kafka", "registry", "hdfs", "flink", "spark", "cassandra", "airflow", "mlflow", "dashboard"}, topics="")
     hh = h.Health(c, clock=Clock())
     hh.checks = lambda: results
     return hh

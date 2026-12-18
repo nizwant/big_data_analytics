@@ -189,14 +189,20 @@ Open items from the deployment of 2026-12-06 (`conversations/zetrextjg-2026-12-0
 
 ### DASH Streamlit dashboard
 
-- **Lead:** Łukasz (Streamlit). **Taken by:**
+- **Lead:** Łukasz (Streamlit). **Taken by:** Łukasz
 - **Why:** all three user-facing deliverables of Milestone 1. The views are defined in Milestone 2, "Presentation to
   end users":
   - real-time demand (live tables and charts from `rt_*`);
   - version adoption and lag (from `batch_*`);
   - mirror health (errors, bot share, active vs dormant packages, load forecast);
   - one chart can merge the real-time and the historical view.
-- **State:** `src/streamlit/` holds only `.gitkeep`.
+- **State:** initial version on `feat/streamlit-dashboard` (2026-12-18): service `dashboard` (port 8501) with five
+  pages (overview, real-time demand, geography and networks, mirror health, version adoption), reading only
+  Cassandra; the overview and geography pages run on the three batch tables, every other element shows which task
+  fills its table. Without Cassandra it runs on `example_data/cran_logs_1h.txt` (synthesised parts marked *Demo*).
+  The health endpoint checks it (`dashboard`). The tables it expects from SL-1, ML-B, BL-A, BL-C and from new Phase 2
+  Spark jobs (`batch_mirror_daily_requests`, `batch_mirror_hourly`, `batch_top_packages_daily`,
+  `batch_package_version_daily`, `batch_data_quality`) are specified in `src/streamlit/REQUIREMENTS.md`. Not yet run on stage.
 - **Can start now** on the three batch tables: downloads per package and day; per country, region and city (with the
   city's coordinates, so a map works); per network (ASN, e.g. consumer ISP vs cloud). Waiting on other tasks: the
   real-time view (SL-1), adoption (BL-C), bot share (ML-B), the forecast (BL-A).

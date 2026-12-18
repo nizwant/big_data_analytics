@@ -3,7 +3,8 @@
 It only reads: it asks the services their own status APIs (and the Kafka metadata), and keeps no state
 except the offsets it samples to see whether data still arrives. No Docker socket, no credentials.
 
-  GET /health           infrastructure only: Kafka, Schema Registry, HDFS, Flink, Spark, Cassandra, Airflow, MLflow
+  GET /health           infrastructure only: Kafka, Schema Registry, HDFS, Flink, Spark, Cassandra, Airflow, MLflow,
+                        the dashboard
   GET /health/data      data is flowing: the offset of each topic in HEALTH_TOPICS still grows
   GET /health/all       both
   GET /health/<name>    one check, e.g. /health/kafka or /health/hdfs
@@ -53,6 +54,7 @@ class Config:
     cassandra: str = field(default_factory=lambda: _env("HEALTH_CASSANDRA", "cassandra:9042"))
     airflow_url: str = field(default_factory=lambda: _env("HEALTH_AIRFLOW_URL", "http://airflow:8080"))
     mlflow_url: str = field(default_factory=lambda: _env("HEALTH_MLFLOW_URL", "http://mlflow:5000"))
+    dashboard_url: str = field(default_factory=lambda: _env("HEALTH_DASHBOARD_URL", "http://dashboard:8501"))
     # Checks left out (not deployed in this environment), comma separated names.
     skip: set = field(default_factory=lambda: {s.strip() for s in _env("HEALTH_SKIP", "").split(",") if s.strip()})
     # topic:seconds, comma separated. The data check fails when the topic's offset has not grown for that long.
@@ -189,6 +191,19 @@ def check_mlflow(cfg):
     return OK, "tracking server and database answer"
 
 
+def check_dashboard(cfg):
+    # Streamlit's own health route: the server runs; it does not query Cassandra.
+    url = f"{cfg.dashboard_url}/_stcore/health"
+    try:
+        with urllib.request.urlopen(url, timeout=cfg.timeout_s) as r:
+            body = r.read(64).decode("utf-8", "replace").strip()
+    except Exception as e:  # connection refused, timeout, HTTP error
+        raise CheckFailed(f"{type(e).__name__}: {e}"[:160]) from None
+    if body != "ok":
+        raise CheckFailed(f"unexpected answer {body!r}"[:160])
+    return OK, "Streamlit server answers"
+
+
 # ---- data freshness: does the end offset of a topic still grow? ----
 
 class Freshness:
@@ -274,6 +289,7 @@ class Health:
             "cassandra": lambda: check_cassandra(c),
             "airflow": lambda: check_airflow(c),
             "mlflow": lambda: check_mlflow(c),
+            "dashboard": lambda: check_dashboard(c),
         }
         out = {n: ("infra", f) for n, f in infra.items() if n not in c.skip}
         for topic, limit in c.topic_limits().items():
