@@ -14,8 +14,8 @@ does not exist yet shows which task fills it instead of a number.
 | Version adoption | How fast is a release picked up? | `batch_release_lag`, `batch_package_version_daily` |
 
 Tables that exist today: the three `batch_*_daily_downloads` tables (`deploy/cassandra_init.sh`). The
-others are the data contract for SL-1, ML-B, BL-A, BL-C and the Phase 2 Spark jobs (`BACKLOG.md`); their
-keys and columns are in the dashboard specification.
+others are the data contract for SL-1, ML-B, BL-A, BL-C and the Phase 2 Spark jobs (`BACKLOG.md`).
+Requirements, analytics per page, and the keys and columns of every table: [REQUIREMENTS.md](REQUIREMENTS.md).
 
 ## Run
 

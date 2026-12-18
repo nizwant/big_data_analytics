@@ -202,7 +202,7 @@ Open items from the deployment of 2026-12-06 (`conversations/zetrextjg-2026-12-0
   fills its table. Without Cassandra it runs on `example_data/cran_logs_1h.txt` (synthesised parts marked *Demo*).
   The health endpoint checks it (`dashboard`). The tables it expects from SL-1, ML-B, BL-A, BL-C and from new Phase 2
   Spark jobs (`batch_mirror_daily_requests`, `batch_mirror_hourly`, `batch_top_packages_daily`,
-  `batch_package_version_daily`, `batch_data_quality`) are listed in `src/streamlit/README.md`. Not yet run on stage.
+  `batch_package_version_daily`, `batch_data_quality`) are specified in `src/streamlit/REQUIREMENTS.md`. Not yet run on stage.
 - **Can start now** on the three batch tables: downloads per package and day; per country, region and city (with the
   city's coordinates, so a map works); per network (ASN, e.g. consumer ISP vs cloud). Waiting on other tasks: the
   real-time view (SL-1), adoption (BL-C), bot share (ML-B), the forecast (BL-A).
