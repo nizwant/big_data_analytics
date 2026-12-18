@@ -411,6 +411,24 @@ services:
       cassandra:
         condition: service_healthy
 
+  # Compaction of the small files the Flink jobs write to HDFS: one file per hour partition
+  # (src/spark/jobs/compact_hdfs.py). Not while another Spark job reads those zones:
+  #   docker compose --profile spark-jobs run --rm spark-compact-hdfs
+  # Preview with -e COMPACT_DRY_RUN=1; limit with -e COMPACT_ZONES=clean/cran_mirror_logs,...
+  spark-compact-hdfs:
+    <<: *spark
+    profiles: [spark-jobs]
+    restart: "no"
+    command: ["/opt/spark/bin/spark-submit", "/opt/jobs/compact_hdfs.py"]
+    depends_on:
+      spark-worker1:
+        condition: service_healthy
+      namenode:
+        condition: service_healthy
+      # The job writes the merged files to HDFS, which needs a live DataNode.
+      datanode1:
+        condition: service_healthy
+
   # MLflow smoke test from the Spark image (src/spark/jobs/mlflow_check.py). Plain Python, no
   # Spark, so it only needs the server. Run it after each deploy:
   #   docker compose --profile spark-jobs run --rm spark-mlflow-check

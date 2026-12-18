@@ -1,0 +1,314 @@
+# Backlog
+
+What is left to build, test and write, measured against the promises of Milestone 1
+(`deliverables/Milestone_1.md`) and Milestone 2 (`deliverables/Milestone_2.tex`). Written 2026-12-13 against the
+top of the PR stack (`feat/geo-ip-lookup-module`, PR #15, which contains #12, #13 and #16). The requirements of
+Deliverable 3 were not in the repository at that date, so the priorities follow the promises, not a grading sheet:
+recheck them once the requirements are known.
+
+**How to use it:** write your name in a task's *Taken by* line when you start, keep *State* current, and delete the
+task once it is merged. Anything that changes a Milestone 2 statement also gets a line with its reason in
+`deliverables/Milestone_3_notes.md`, which feeds the report. *Lead* is the person marked R for that area in the
+Milestone 1 allocation table: a default, not an assignment.
+
+## Built so far
+
+| Area | What runs | Where |
+|---|---|---|
+| Ingest | Filebeat on the mirror → Kafka (prod since 2026-12-06); GitHub poller fed by the Airflow DAG `github_watchlist` | `deploy/filebeat/`, `poller/`, `src/airflow/dags/github_watchlist.py` |
+| Kafka | 3 brokers on stage/prod (RF 3, min ISR 2). Topics `cran_mirror_logs`, `cran_mirror_logs_clean`, `cran_mirror_package_downloads`, `github_repo_updates`, `github_repo_updates_clean`, `github_repo_list` | `docker-compose.yml`, `deploy/kafka_init.sh`, `schemas/*.avsc` |
+| Flink | 3 ingest jobs: validation, Avro, raw and clean Parquet to HDFS. All 7 TaskManager slots taken | `src/pyflink/` |
+| HDFS | `/data/raw/…`, `/data/clean/…`, partitioned `dt=YYYY-MM-DD/hr=HH` | |
+| Spark | `package_daily_downloads`, `geo_daily_downloads` (both run by hand), `heavy_clients_poc` | `src/spark/jobs/` |
+| Cassandra | Keyspace `cran_analytics`: `batch_package_daily_downloads`, `batch_location_daily_downloads`, `batch_network_daily_downloads`. No `rt_*` tables | `deploy/cassandra_init.sh` |
+| MLflow | Tracking server and registry; experiment `heavy-clients-poc` | `src/mlflow/` |
+| Monitoring | Health endpoint for Uptime Kuma | `src/healthcheck/` |
+
+## Overview
+
+| ID | Task | Lead | Depends on | When |
+|---|---|---|---|---|
+| [OPS-1](#ops-1-merge-the-pr-stack-into-dev) | Merge the PR stack into `dev` | anyone | – | now |
+| [OPS-2](#ops-2-prod-follow-ups-from-the-first-deployment) | Prod follow-ups from the first deployment | whoever runs prod | – | now |
+| [SL-1](#sl-1-speed-layer-windowed-flink-jobs-rt_-tables-cassandra-sink) | Speed layer: windowed Flink jobs, `rt_*` tables, Cassandra sink | Jakub | SL-2 | next |
+| [SL-2](#sl-2-more-flink-slots) | More Flink slots | Łukasz | – | with SL-1 |
+| [ML-B](#ml-b-heavy-client--bot-detection-on-real-data) | Heavy-client / bot detection on real data | Aleks | real history | next |
+| [ORCH](#orch-airflow-runs-the-spark-jobs) | Airflow runs the Spark jobs | Mateusz | – | next |
+| [DASH](#dash-streamlit-dashboard) | Streamlit dashboard | Łukasz | partly SL-1, BL-*, ML-B | start now |
+| [BL-A](#bl-a-hourly-load-forecast) | Hourly load forecast | Mateusz | real history, ORCH | later |
+| [BL-C](#bl-c-release-to-download-lag) | Release-to-download lag | Mateusz | `cran/*` separation | later |
+| [BL-F](#bl-f-package-activity-clustering-optional) | Package activity clustering (optional) | – | BL-C | optional |
+| [DOC-3](#doc-3-deliverable-3-report) | Deliverable 3 report | Jakub | everything above | ongoing |
+| [TEST-1](#test-1-re-run-the-manual-tests-and-keep-the-output) | Re-run the manual tests and keep the output | Łukasz | – | before DOC-3 |
+| [TEST-2](#test-2-e2e-suite-fa-05-and-the-generated-test-document) | e2e suite: FA-05 and the generated test document | Mateusz | – | before DOC-3 |
+| [TEST-3](#test-3-failure-cases-not-tested-yet-and-latency) | Failure cases not tested yet, and latency | Łukasz | SL-1 for latency | later |
+| [SMALL](#small-items) | Small items | – | – | any time |
+
+---
+
+## Now
+
+### OPS-1 Merge the PR stack into dev
+
+- **Taken by:**
+- **State:** four stacked PRs, all mergeable on 2026-12-13 (there is no CI):
+  #12 `feature/mlflow` → `dev`, #13 `feature/model` → `feature/mlflow`, #16 `first_deploy` → `feature/model`,
+  #15 `feat/geo-ip-lookup-module` → `first_deploy`.
+- **How:** merge from the bottom (#12 first). Before merging the next PR, check that it now targets `dev` and still
+  contains its base. If a base branch moved, merge the base into the PR branch; the repo uses merge commits, not
+  rebases, so nothing needs a force push.
+- **Done when:** `dev` contains the head of #15 and the four branches are deleted.
+
+### OPS-2 Prod follow-ups from the first deployment
+
+Open items from the deployment of 2026-12-06 (`conversations/zetrextjg-2026-12-06-claude-code-prod-deployment.md`,
+"Open items").
+
+- **Taken by:**
+- **Kafka retention and GitHub max age back to 7 days.** They were set to 30 for the first GitHub sweep, which ended
+  around 2026-12-07 02:00 UTC. `deploy/prod.env` in the repo still says `KAFKA_RETENTION_DAYS=30` and
+  `GITHUB_MAX_AGE_DAYS=30`, so either the revert was not done or it was not committed. Steps:
+  `deploy/README.md`, "Backfilling 30 days of GitHub events".
+- **Stage poller.** Stop the poller and the GitHub job on stage if they use the same token as prod; they compete
+  for its 5,000 requests an hour.
+- **File count.** Check the HDFS file count and the NameNode heap (`deploy/README.md`, "First day"). The backfill
+  wrote tens of thousands of small files; the compaction job merges them (`deploy/README.md`, "Compacting the small files").
+- **Done when:** `deploy/prod.env` matches what runs on prod, and only prod polls with the prod token.
+
+---
+
+## Next
+
+### SL-1 Speed layer: windowed Flink jobs, rt_* tables, Cassandra sink
+
+- **Lead:** Jakub (PyFlink pipelines). **Taken by:**
+- **Why:** the speed layer of the Lambda architecture (Milestone 1 §4.1). Milestone 2 tasks **D** (surge
+  detection: windowed count vs a rolling baseline, real-time alerts) and the live half of **E** (live top-N
+  packages, error rate, request velocity). The real-time view of the dashboard reads these tables.
+- **State:** nothing after ingest. The condition the team set ("about a day of real data first") has been met: prod
+  has collected since 2026-12-06.
+- **Already decided** (Milestone 2 and `deliverables/Milestone_3_notes.md`):
+  - one Cassandra table per query; TWCS with a 48 h TTL for the `rt_*` tables;
+  - the release tables need 21–30 days, which deviates from Milestone 1's "48 h for all `rt_*` tables" and must be
+    justified in the report;
+  - Flink 1.20 has no Cassandra SQL connector, so the PyFlink job writes with the Python `cassandra-driver`.
+    Upserts are idempotent, so at least once is enough;
+  - a 1-minute watermark delay for the windowed jobs;
+  - the latency target is 5–10 s.
+- **Inputs:** `cran_mirror_package_downloads` (`package_name`, `package_version`, `artifact_type`, `outcome`),
+  `cran_mirror_logs_clean` (every request, with `status`), and `github_repo_updates_clean` (`event_type`,
+  `release_tag`, `packages`).
+- **Start here:**
+  - follow the structure of `src/pyflink/cran_package_downloads.py` and the Kafka settings in
+    `src/pyflink/kafka_options.py`;
+  - add tables to `deploy/cassandra_init.sh` with `CREATE TABLE IF NOT EXISTS`;
+  - new columns on a running stack need `ALTER TABLE … ADD IF NOT EXISTS` (`deploy/README.md`, "Changing a running
+    stack").
+- **Watch out:**
+  - every slot is taken (SL-2);
+  - Python code in Flink runs on managed memory, which prod lowered to `FLINK_TM_MANAGED_FRACTION=0.1` because the
+    SQL jobs do not use it, so size it again;
+  - raise `HEALTH_EXPECT_FLINK_JOBS` (default 3) for every new job;
+  - deploy a job with the order in "Changing a running stack" (stop the container, cancel the job with
+    `deploy/flink_job_id.sh`, rebuild, `up -d --no-deps`), or you get two copies of the job;
+  - for release joins, `cran/*` repositories are not upstream releases (BL-C).
+- **Done when:** the `rt_*` tables fill on stage within the latency target, a restart leaves no duplicate job, and
+  the health endpoint counts the new jobs.
+
+### SL-2 More Flink slots
+
+- **Lead:** Łukasz (Docker Compose). **Taken by:**
+- **State:** one TaskManager with 7 slots (`taskmanager.numberOfTaskSlots` in the `x-flink` block of
+  `docker-compose.yml`), all used by the ingest jobs (3 + 3 + 1). On prod the TaskManager has 5,120 MB
+  (`deploy/prod.env`).
+- **To decide:** more slots in the same TaskManager, or a second TaskManager. A second one fits the
+  distributed-simulation approach better. Check the VM memory budget in Milestone 2, "Virtual machines".
+- **Note:** changing TaskManager settings restarts every Flink job.
+- **Done when:** SL-1's jobs have free slots on stage and prod.
+
+### ML-B Heavy-client / bot detection on real data
+
+- **Lead:** Aleks (MLflow and models). **Taken by:**
+- **Why:** business case B (Milestone 2: classification of client sessions, to tune a rate limiter on the mirror,
+  not to block clients). It also gives the bot share in the mirror health view.
+- **State:**
+  - the PoC job `src/spark/jobs/heavy_clients_poc.py` exists, with the session, label and feature definitions in
+    `src/spark/jobs/heavy_clients.py` and unit tests in `src/spark/tests/`;
+  - on the **synthetic** dev history, gradient boosting scores PR-AUC 1.000. That is not credible: the history
+    replays one sample hour, so training and validation sessions are near copies;
+  - the control runs were never done. Do not report this number.
+- **Data:** the job trains on 21 days and validates on 7, so it needs 28 days of real history. Prod reaches that
+  around 2027-01-03. To start sooner, upload the mirror's older log files to HDFS and load them with
+  `backfill_cran_logs.py --input hdfs://…` (the job behind `dev-spark-backfill-cran-logs`; it replaces only the
+  `dt/hr` partitions it writes). The backfill does **not** apply `CRAN_EXCLUDED_IPS`: drop
+  `192.168.95.3` (the Uptime Kuma monitor) first, or fix that (SMALL).
+- **Run:** `docker compose --profile spark-jobs run --rm spark-heavy-clients-poc`, plus the control runs:
+  - `POC_CONTROL=shuffle` (permuted labels, must fail);
+  - `POC_CONTROL=planted` (planted label, must pass);
+  - `SPLIT=source_session`;
+  - several `SEEDS`.
+
+  Results go to the MLflow experiment `heavy-clients-poc`.
+- **After the PoC passes:** a training job that registers the model in MLflow; inference in Flink that loads it
+  from the registry (the Milestone 2 plan, together with SL-1). Milestone 2 also lists the client's country as a
+  feature: `src/spark/jobs/geoip.py` can provide it.
+- **Done when:** both controls behave as expected, a verdict on real data is logged in MLflow, and the result is in
+  `deliverables/Milestone_3_notes.md`.
+
+### ORCH Airflow runs the Spark jobs
+
+- **Lead:** Mateusz (Airflow DAGs). **Taken by:**
+- **Why:** Milestone 1 §4.1 and §5.2 promise that Airflow schedules the daily PySpark jobs and refreshes the
+  Cassandra batch views. Milestone 2 lists "production DAGs" as work in progress.
+- **State:**
+  - DAGs: `github_watchlist` (daily, 04:00), `geoip_refresh` (monthly, the 2nd at 05:00), and
+    `stack_connectivity_check` (manual);
+  - the Spark jobs only run by hand, e.g.
+    `docker compose --profile spark-jobs run --rm spark-package-daily-downloads` (`README.md`, Spark section);
+  - this includes the compaction job `spark-compact-hdfs`, which merges the small Flink files into one per hour
+    partition. Until it is scheduled, run it by hand about weekly (`deploy/README.md`, "Compacting the small files").
+- **To decide:** how Airflow submits a job. The Airflow image deliberately has no Docker socket (decided for the
+  watch-list DAG). One option: Spark client and Java in the Airflow image, with `spark-submit` in client mode, so
+  the driver runs in the Airflow worker and the executors on the Spark cluster.
+- **Watch out:**
+  - `geo_daily_downloads` needs a GeoIP snapshot in HDFS;
+  - both batch jobs recompute every day on each run, so a run is idempotent but its cost grows with the history;
+  - compaction must not overlap a job that reads the Flink zones: during a partition's swap a reader can count rows
+    twice. Run the jobs one after the other in one DAG (compaction first), with `max_active_runs=1`. A killed
+    compaction leaves `/data/.compaction/lock`, so a retry fails until someone deletes it (on purpose).
+- **Done when:** a daily DAG on stage runs `compact_hdfs`, then `package_daily_downloads` and `geo_daily_downloads`,
+  with retries and its logs in HDFS. The forecast and training jobs are added to it later.
+
+### DASH Streamlit dashboard
+
+- **Lead:** Łukasz (Streamlit). **Taken by:**
+- **Why:** all three user-facing deliverables of Milestone 1. The views are defined in Milestone 2, "Presentation to
+  end users":
+  - real-time demand (live tables and charts from `rt_*`);
+  - version adoption and lag (from `batch_*`);
+  - mirror health (errors, bot share, active vs dormant packages, load forecast);
+  - one chart can merge the real-time and the historical view.
+- **State:** `src/streamlit/` holds only `.gitkeep`.
+- **Can start now** on the three batch tables: downloads per package and day; per country, region and city (with the
+  city's coordinates, so a map works); per network (ASN, e.g. consumer ISP vs cloud). Waiting on other tasks: the
+  real-time view (SL-1), adoption (BL-C), bot share (ML-B), the forecast (BL-A).
+- **Shape:** a compose service that reads only Cassandra (`cran_analytics`) over the network, with no local state.
+  Add a check to `src/healthcheck/`. Show the DB-IP attribution next to the geo views, which the CC BY 4.0 licence
+  requires.
+- **Done when:** the service runs on stage with the three views, each showing whatever its source tables hold.
+
+---
+
+## Later
+
+### BL-A Hourly load forecast
+
+- **Lead:** Mateusz (PySpark). **Taken by:**
+- **Why:** business case A (Milestone 2): downloads (or bytes) in hour t+h for h ≤ 168, trained in batch with a
+  daily forecast. The dashboard shows a forecast curve with a confidence band and suggests maintenance windows.
+- **State:** nothing.
+- **Spec:** Milestone 2, "Features for machine learning":
+  - lags of 1–24 and 168 h; rolling mean and std over 24 h and 7 days;
+  - hour and weekday (cyclic encoding), a holiday flag, distinct clients, the share of failed requests, recent
+    GitHub releases;
+  - log of the counts, empty hours filled with 0, a time-based split;
+  - gradient boosting against a seasonal baseline.
+- **Inputs:** hourly aggregates of `/data/clean/cran_mirror_package_downloads` (the daily batch table is too coarse).
+  It needs weeks of history, so do the same real-history backfill as ML-B.
+- **Done when:** the model beats the seasonal baseline on a time-based validation, is logged in MLflow, and a new
+  `batch_*` forecast table is filled daily (through ORCH).
+
+### BL-C Release-to-download lag
+
+- **Lead:** Mateusz (PySpark). **Taken by:**
+- **Why:** Milestone 1 deliverable 2 (version adoption and lag analytics) and business case C. Method: peak detection
+  on the hourly series after the release timestamp, plus version migration curves.
+- **State:** nothing, but the inputs exist:
+  - `package_name` and `package_version` in `/data/clean/cran_mirror_package_downloads`;
+  - `event_ts`, `release_tag`, `packages` and `repo_name` in `/data/clean/github_repo_updates`.
+- **Already decided:** `cran/*` repositories are CRAN's own publication mirror. They are pushed after a version is
+  accepted, so they are not upstream releases and must be kept apart (`poller/README.md`; on dev, 11 of 136
+  `ReleaseEvent`s were from `cran/*`).
+- **To decide:**
+  - add a source column (a clean-schema change in the Flink job and its `.avsc`) or keep using the `repo_name`
+    prefix;
+  - how a tag matches a CRAN version (e.g. `v1.2.3` vs `1.2.3`).
+- **History:** GitHub returns at most 90 days and 300 events per timeline, and only on the poller's first poll. Prod
+  kept 30 days from its first sweep.
+- **Done when:** a `batch_*` table gives the lag per package and version, and the method is written down for the
+  report.
+
+### BL-F Package activity clustering (optional)
+
+- **Why:** Milestone 2 task F: k-means on download and release features, giving active vs dormant packages for the
+  mirror health view. It is marked optional there.
+- **Depends on:** BL-C (release features).
+
+---
+
+## Documentation and tests
+
+### DOC-3 Deliverable 3 report
+
+- **Lead:** Jakub (documentation). **Taken by:**
+- **First:** add the Deliverable 3 requirements to `deliverables/` (like `milestone_2_reqs.md`) and recheck this
+  backlog against them.
+- **Rules:** Milestones 1 and 2 are submitted and are not edited. Changes since Milestone 2, with their reasons, are
+  collected in `deliverables/Milestone_3_notes.md`.
+- **Owed to the reader:**
+  - the reject and duplicate rates on stage/prod. Milestone 2 promised them "after deployment"; for GitHub there is
+    `poller/scripts/check_run.py`;
+  - the justification of the longer TTL of the release tables (SL-1);
+  - the exclusion of `192.168.95.3` in the data-quality section;
+  - the DB-IP attribution (required by CC BY 4.0);
+  - the heavy-client result, from real data only (ML-B);
+  - the GenAI conversations in `conversations/` (Milestone 1 §6).
+- **Done when:** the report, presentation and test PDFs are submitted.
+
+### TEST-1 Re-run the manual tests and keep the output
+
+- **Lead:** Łukasz (testing). **Taken by:**
+- **Why:** these tests were run once by hand on 2026-12-06 with throwaway scripts, so there is no evidence to
+  submit. The test document must show objective, steps, expected result and actual result
+  (`deliverables/milestone_2_reqs.md`).
+- **Tests** (setup and expected numbers in `deliverables/Milestone_3_notes.md`, "Tests to add"):
+  - Filebeat behaviour;
+  - Kafka failover with 3 nodes;
+  - GeoIP (DAG, Spark job, stale rows, spot checks);
+  - the health endpoint ("Monitoring").
+- **Done when:** the scripts are in `tests/` and the logs or screenshots are in `deliverables/test_logs/`.
+
+### TEST-2 e2e suite: FA-05 and the generated test document
+
+- **Lead:** Mateusz (Airflow). **Taken by:**
+- **State:**
+  - FA-05 (the watch-list built by the DAG and handed to the poller via Kafka) has never been verified end to end;
+  - `deliverables/test_generated/*.tex` still describes the old FA-05;
+  - the Milestone 2 test document calls `deploy/start_logs.sh`, which is now `deploy/dev_start_logs.sh`.
+- **Run:** on a started dev stack, `python tests/e2e/run_e2e.py` (with the venv from `tests/e2e/requirements.txt`),
+  then `tests/e2e/make_tex.py`. Each case writes its log to `deliverables/test_logs/<ID>.log`.
+- **Done when:** every FA/FP case passes and the generated LaTeX is up to date.
+
+### TEST-3 Failure cases not tested yet, and latency
+
+- **Lead:** Łukasz (benchmarking and stress testing). **Taken by:**
+- **Not tested so far:**
+  - two Kafka brokers down at once;
+  - the real VMs (failover was tested in a throwaway Compose project);
+  - Filebeat moving from stage to prod (its offsets live in Filebeat's registry);
+  - the default Parquet page size with the larger TaskManager;
+  - the health data check on a topic that stops growing (only covered by unit tests);
+  - Uptime Kuma itself.
+- **Latency:** the speed layer's 5–10 s target (Milestone 1 §4.3) has never been measured; that needs SL-1.
+- **Done when:** each case has a logged result (pass or a known limit) for the test document.
+
+### SMALL items
+
+- **Spark backfill ignores the monitor filter.** `backfill_cran_logs.py` does not apply `CRAN_EXCLUDED_IPS`, and
+  clean rows written before the filter (stage, dev history) still contain `192.168.95.3`. Apply the filter in the
+  backfill, or document it.
+- **Duplicate DAG run.** Unpausing `github_watchlist` creates a run for the latest 04:00 slot, and the
+  `dags trigger` in `deploy/start_github.sh` queues a second one. It is harmless (cache hit) but redundant, and the
+  team has not decided whether to change it.
+- **Compose recreates containers.** Docker Compose 5.5.0 recreates every container on each `docker compose up -d`,
+  so rerunning `deploy/up.sh` restarts Kafka and HDFS. Check the version on the VMs (`deploy/README.md`, section 1).
