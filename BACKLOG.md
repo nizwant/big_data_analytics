@@ -171,13 +171,11 @@ Open items from the deployment of 2026-12-06 (`conversations/zetrextjg-2026-12-0
 - **State:**
   - DAGs: `github_watchlist` (daily, 04:00), `geoip_refresh` (monthly, the 2nd at 05:00), and
     `stack_connectivity_check` (manual);
-  - the Spark jobs only run by hand, e.g.
-    `docker compose --profile spark-jobs run --rm spark-package-daily-downloads` (`README.md`, Spark section);
-  - this includes the compaction job `spark-compact-hdfs`, which merges the small Flink files into one per hour
-    partition. Until it is scheduled, run it by hand about weekly (`deploy/README.md`, "Compacting the small files").
-- **To decide:** how Airflow submits a job. The Airflow image deliberately has no Docker socket (decided for the
-  watch-list DAG). One option: Spark client and Java in the Airflow image, with `spark-submit` in client mode, so
-  the driver runs in the Airflow worker and the executors on the Spark cluster.
+  - the DAG `spark_batch` (daily, 02:00, created paused) runs `compact_hdfs`, `package_daily_downloads` and
+    `geo_daily_downloads` through the service `spark-runner`;
+  - left: unpause it on stage, then prod (`deploy/README.md`, "Compacting the small files"), and see a run succeed.
+- **Decided:** Airflow does not run the driver: the Airflow image has another Python than the executors (3.12
+  and 3.10), and no Docker socket. `spark-runner`, a container of the Spark image, runs it.
 - **Watch out:**
   - `geo_daily_downloads` needs a GeoIP snapshot in HDFS;
   - both batch jobs recompute every day on each run, so a run is idempotent but its cost grows with the history;

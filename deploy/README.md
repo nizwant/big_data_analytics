@@ -176,11 +176,20 @@ A growing `/data/raw/cran_mirror_logs_bad` (look at `reject_reason` in its Parqu
 
 ### Compacting the small files
 
-Nothing schedules the compaction job yet, so run it by hand, e.g. once a week, when no other Spark job is
-running (a job that reads a partition during its swap can count rows twice). It merges each hour partition
-that ended at least 2 hours ago into one file; see `README.md` (Spark) for what it does. The job's code is in
-the image `bigdata/spark`, so build it once after pulling a change; the running Spark containers keep the old
-image until they are recreated, which this job does not need.
+The Airflow DAG `spark_batch` runs the compaction daily at 02:00 UTC, followed by the two batch views. It
+merges each hour partition that ended at least 2 hours ago into one file; see `README.md` (Spark) for what it
+does. Airflow asks the service `spark-runner` to run the jobs. Set it up once per VM (the DAG is created
+paused):
+
+```sh
+docker compose $E build spark-runner                                          # also after a change to a job
+docker compose $E up -d --no-deps spark-runner                                # and after every such build
+docker compose $E exec airflow airflow dags unpause spark_batch               # runs once now, then daily
+```
+
+Do the first compaction on a VM by hand, before unpausing: it merges everything since the start and can take
+hours. By hand, run it only when no other Spark job is running and the DAG is not (a job that reads a
+partition during its swap can count rows twice):
 
 ```sh
 docker compose $E build spark-compact-hdfs                                                      # after a pull

@@ -406,6 +406,26 @@ services:
       cassandra:
         condition: service_healthy
 
+  # Runs the batch jobs for the Airflow DAG spark_batch (src/spark/jobs/job_runner.py): it is the
+  # driver, so it has the executors' Python. Port 8077 inside the Docker network only.
+  spark-runner:
+    <<: *spark
+    command: ["python3", "/opt/jobs/job_runner.py"]
+    depends_on:
+      spark-worker1:
+        condition: service_healthy
+      namenode:
+        condition: service_healthy
+      datanode1:
+        condition: service_healthy
+      cassandra:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8077/health', timeout=5)"]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+
   # Daily downloads per client location and network (src/spark/jobs/geo_daily_downloads.py), from
   # the GeoIP snapshot that the Airflow DAG geoip_refresh loads into HDFS /data/ref/geoip:
   #   docker compose --profile spark-jobs run --rm spark-geo-daily-downloads
