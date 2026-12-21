@@ -35,8 +35,10 @@ def style(fig: go.Figure, height: int = 320, legend: bool = True) -> go.Figure:
 
 def chart(fig: go.Figure, height: int = 320, legend: bool = True) -> None:
     # topojsonURL: world map served from static/, so maps work without internet access.
+    base = st.get_option("server.baseUrlPath").strip("/")
+    static = f"/{base}/app/static/" if base else "/app/static/"
     st.plotly_chart(style(fig, height, legend), width="stretch",
-                    config={"displayModeBar": False, "topojsonURL": "/app/static/"})
+                    config={"displayModeBar": False, "topojsonURL": static})
 
 
 def header(title: str, question: str) -> None:

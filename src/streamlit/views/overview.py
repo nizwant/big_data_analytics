@@ -56,35 +56,48 @@ with right:
     fig.update_yaxes(tickformat=".0%", range=[0, 1])
     t.chart(fig, 320)
 
-t.section("Top packages", "Ranked by downloads over the selected period.")
-by_pkg = (pkg.groupby("package_name")
-          .agg(downloads=("downloads", "sum"), unique_ips=("unique_ips", "sum"),
-               failed=("failed_requests", "sum"))
+by_pkg = (pkg.groupby("package_name").agg(downloads=("downloads", "sum"), unique_ips=("unique_ips", "sum"))
           .sort_values("downloads", ascending=False))
-trend = (pkg.pivot_table(index="package_name", columns="day", values="downloads", aggfunc="sum")
-         .reindex(by_pkg.index[:25]))
-top = by_pkg.head(25).reset_index()
-top.insert(0, "Rank", range(1, len(top) + 1))
+
+WINDOWS = {1: "Last day", 7: "7 days", 30: "30 days", 90: "90 days"}
+t.section("Top packages", "Ranked by downloads over the last day, 7, 30 or 90 days (batch_top_packages).")
+window = st.radio("Period", list(WINDOWS), index=2, format_func=WINDOWS.get, horizontal=True,
+                  label_visibility="collapsed", key="top_window")
+ranking = src.top_packages(window)
+if ranking is None or ranking.empty:
+    # Until the Spark job package_aggregates has run: rank the sidebar period from the daily table.
+    st.caption("`batch_top_packages` is not filled yet (Spark job `package_aggregates`): ranking the period "
+               "selected in the sidebar from `batch_package_daily_downloads` instead.")
+    ranking = by_pkg.reset_index()
+    ranking.insert(0, "rank", range(1, len(ranking) + 1))
+else:
+    st.caption(f"The {WINDOWS[window].lower()} up to and including {ranking.attrs['as_of']}; "
+               "client IPs are distinct over the whole period.")
+
+top = ranking.head(25).copy()
+top.attrs = {}  # as_of is not serialisable for the table
+trend = src.package_trend(top["package_name"].tolist(), ranking.attrs.get("as_of", end), 30)
+if trend is not None and not trend.empty:
+    wide = trend.pivot_table(index="package_name", columns="day", values="downloads", aggfunc="sum").fillna(0)
+    top["trend"] = [wide.loc[p].tolist() if p in wide.index else [] for p in top["package_name"]]
 top["downloads_per_ip"] = top["downloads"] / top["unique_ips"].clip(lower=1)
-top["trend"] = trend.fillna(0).values.tolist()
 
 col_tbl, col_conc = st.columns([3, 2])
 with col_tbl:
     st.dataframe(
         top, hide_index=True, width="stretch", height=420,
         column_config={
-            "Rank": st.column_config.NumberColumn(width="small"),
+            "rank": st.column_config.NumberColumn("Rank", width="small"),
             "package_name": st.column_config.TextColumn("Package"),
             "downloads": st.column_config.NumberColumn("Downloads", format="%d"),
             "unique_ips": st.column_config.NumberColumn("Client IPs", format="%d"),
-            "failed": st.column_config.NumberColumn("Failed", format="%d"),
             "downloads_per_ip": st.column_config.NumberColumn("Per IP", format="%.2f"),
-            "trend": st.column_config.LineChartColumn("Daily trend", y_min=0),
+            "trend": st.column_config.LineChartColumn("Last 30 days", y_min=0),
         },
     )
 with col_conc:
     t.section("Concentration", "Cumulative share of downloads held by the top N packages.")
-    cum = by_pkg["downloads"].cumsum() / by_pkg["downloads"].sum()
+    cum = ranking["downloads"].cumsum() / ranking["downloads"].sum()
     fig = go.Figure(go.Scatter(x=list(range(1, len(cum) + 1)), y=cum.values, mode="lines",
                                line=dict(color=t.BLUE, width=2),
                                hovertemplate="Top %{x} packages: %{y:.1%}<extra></extra>"))

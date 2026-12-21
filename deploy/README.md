@@ -125,6 +125,35 @@ Before `deploy/start_github.sh` the GitHub topics do not grow, so the data check
 `docker compose $E up -d --no-deps health`. The service itself is only a window onto the other services: if
 it is down, the monitor sees no answer, which Uptime Kuma also reports.
 
+### Public addresses
+
+The VMs are reachable only inside the lab network. The ingress of the Akira cluster publishes two of their ports
+(repository `namespace-cran-mirror`, `kustomization/health.yaml`; a push to its `main` is applied within a minute):
+
+| Public address | VM address | Login |
+|---|---|---|
+| `http://bigcran.mi2.ai/main/health` | `http://10.0.10.110:8099/health` | no |
+| `http://bigcran.mi2.ai/stage/health` | `http://10.0.10.111:8099/health` | no |
+| `https://bigcran.mi2.ai/main/dashboard` | `http://10.0.10.110:8501/main/dashboard` | yes |
+| `https://bigcran.mi2.ai/stage/dashboard` | `http://10.0.10.111:8501/stage/dashboard` | yes |
+
+What follows `/main/health` is appended to `/health`, so `/main/health/data` and `/main/health?strict=1` work. Uptime
+Kuma monitors that use the public addresses must use these; the earlier `/main` and `/stage` are gone.
+
+The dashboard login is basic auth at the ingress (user and password hash in `kustomization/dashboard_auth.yaml` of
+that repository; a new password: `openssl passwd -apr1`), and `http://` is redirected to `https://`. On the VM's own
+port there is no login.
+
+The dashboard serves under the prefix `DASHBOARD_BASE_PATH` from the env file (`main/dashboard` in `prod.env`,
+`stage/dashboard` in `stage.env`; empty on dev, so it is at the root). The health service is told the same prefix, so
+recreate both together, or `/health` reports the dashboard as down:
+
+```sh
+git pull
+docker compose $E build dashboard health
+docker compose $E up -d --no-deps dashboard health
+```
+
 ## 4. GitHub data
 
 ### Backfilling 30 days of GitHub events
@@ -203,6 +232,52 @@ line gives the files merged and the reduction. If a run is killed, the next run 
 `/data/.compaction/lock` exists. When no compaction is running, delete it
 (`docker compose $E exec namenode hdfs dfs -rm /data/.compaction/lock`) and run again: the new run first
 finishes the swaps the killed run had journaled.
+
+## Seeding a dev stack with stage data
+
+The dev stack runs on synthetic CRAN logs, so batch and speed-layer jobs cannot be judged on it (for example, none of
+the dev downloads match a GitHub release). `deploy/seed_dev_from_stage.sh` copies the last 14 days (`--days`) of the
+clean zones and the rejected-record zones from the stage HDFS into the dev HDFS, to the separate root `/replay/stage`.
+It only reads from stage (SSH as `bigdata@cran-stage`, `--host` to change it), writes nothing to `/data` on dev, and
+keeps a local cache (`~/.cache/bigdata-stage-seed`), so a second run, or one without the VPN, copies from the cache.
+Run it on the laptop with the dev stack up:
+
+```sh
+deploy/seed_dev_from_stage.sh                       # 14 days up to yesterday; --days, --to, --zones, --refresh
+CASSANDRA_KEYSPACE=cran_analytics_replay deploy/cassandra_init.sh    # tables for the copy, next to the real ones
+docker compose --profile spark-jobs run --rm --no-deps \
+  -e HDFS_ROOT=hdfs://namenode:8020/replay/stage -e CASSANDRA_KEYSPACE=cran_analytics_replay spark-release-lag
+```
+
+The Spark jobs then read the copy and write to the keyspace `cran_analytics_replay`; the dashboard shows it with
+`CASSANDRA_KEYSPACE=cran_analytics_replay`. Run it after the compaction of stage's last day (past days are compacted
+at 02:00 UTC); the first time it downloads about 300 MB. The server prints a login banner on every connection, which
+is harmless.
+
+## Speed layer jobs (rt_*)
+
+Four Flink jobs in the compose profile `speed` (`src/pyflink/rt_*.py`), one slot each, fill the `rt_*` tables
+(`deploy/cassandra_init.sh`). The TaskManagers need the current `bigdata/pyflink` image (`cassandra-driver`) and
+off-heap memory to catch up after a restart: `FLINK_TM_OFFHEAP_SIZE=384m`, with `FLINK_TM_PROCESS_SIZE` raised by the
+same amount.
+
+```sh
+docker compose --profile speed up -d --no-deps --no-recreate flink-rt-mirror-minute-job \
+  flink-rt-top-packages-job flink-rt-surge-job flink-rt-releases-job
+```
+
+On start a job reads the Kafka topics from "now minus what it needs" (1 h for the minute and top tables, 7 days and 6 h
+for surges and releases), which rebuilds its state; the upserts make that repeat harmless.
+
+On dev with the replayed stage data (see above):
+
+```sh
+deploy/replay_to_kafka.sh --topics-only
+KAFKA_TOPIC_PREFIX=replay_ CASSANDRA_KEYSPACE=cran_analytics_replay RT_STARTUP=earliest \
+  docker compose --profile speed up -d --no-deps --no-recreate flink-rt-mirror-minute-job \
+  flink-rt-top-packages-job flink-rt-surge-job flink-rt-releases-job
+deploy/replay_to_kafka.sh          # about 6 minutes; --fresh to replay again, then recreate the four jobs
+```
 
 ## Changing a running stack
 

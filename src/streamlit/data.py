@@ -40,6 +40,15 @@ CASSANDRA_ERROR: str | None = None
 CLOUD_ASNS = {16509, 14618, 15169, 396982, 8075, 24940, 16276, 23033, 14061, 63949, 20473, 13335}
 
 
+def now() -> datetime:
+    """The dashboard's clock (UTC). DASHBOARD_NOW pins it, to look at replayed or old data as if it were live."""
+    pinned = os.environ.get("DASHBOARD_NOW", "").strip()
+    if not pinned:
+        return datetime.now(timezone.utc)
+    at = datetime.fromisoformat(pinned.replace("Z", "+00:00"))
+    return at.astimezone(timezone.utc) if at.tzinfo else at.replace(tzinfo=timezone.utc)
+
+
 def target_system(path: str) -> str | None:
     m = PACKAGE_FILE.match(path)
     if not m:
@@ -85,19 +94,24 @@ class Source:
     def freshness(self) -> datetime | None: ...
     def date_bounds(self) -> tuple[date, date]: ...
     def package_daily(self, start: date, end: date) -> pd.DataFrame | None: ...
+    def top_packages(self, window_days: int) -> pd.DataFrame | None: ...
+    def package_trend(self, packages: list[str], end: date, days: int) -> pd.DataFrame | None: ...
     def location_daily(self, start: date, end: date) -> pd.DataFrame | None: ...
     def network_daily(self, start: date, end: date) -> pd.DataFrame | None: ...
     def rt_minute(self) -> pd.DataFrame | None: ...
     def rt_top_packages(self, window_min: int) -> pd.DataFrame | None: ...
     def rt_surge_alerts(self) -> pd.DataFrame | None: ...
     def rt_github_releases(self) -> pd.DataFrame | None: ...
+    def rt_release_pulse(self) -> pd.DataFrame | None: ...
+    def rt_today(self) -> dict | None: ...
     def mirror_daily_requests(self, start: date, end: date) -> pd.DataFrame | None: ...
     def mirror_hourly(self, start: date, end: date) -> pd.DataFrame | None: ...
     def heavy_clients(self) -> pd.DataFrame | None: ...
     def load_forecast(self) -> pd.DataFrame | None: ...
     def release_lag(self) -> pd.DataFrame | None: ...
+    def package_releases(self, package: str) -> pd.DataFrame | None: ...
     def package_version_daily(self, package: str) -> pd.DataFrame | None: ...
-    def data_quality(self) -> pd.DataFrame | None: ...
+    def data_quality(self, start: date, end: date) -> pd.DataFrame | None: ...
     def model_runs(self) -> pd.DataFrame | None: ...
     def archive_share(self) -> pd.DataFrame | None: ...
 
@@ -200,6 +214,21 @@ class SampleSource(Source):
         df = self._package_daily_all()
         return df[(df["day"] >= start) & (df["day"] <= end)]
 
+    def top_packages(self, window_days):
+        """Ranking of the last window_days days (the sample's unique IPs are daily sums, not distinct counts)."""
+        df = self._package_daily_all()
+        df = df[(df["day"] > self.end - timedelta(days=window_days)) & (df["day"] <= self.end)]
+        top = (df.groupby("package_name").agg(downloads=("downloads", "sum"), unique_ips=("unique_ips", "sum"))
+               .query("downloads > 0").sort_values(["downloads", "unique_ips"], ascending=False).reset_index())
+        top.insert(0, "rank", range(1, len(top) + 1))
+        top.attrs["as_of"] = self.end
+        return top
+
+    def package_trend(self, packages, end, days):
+        df = self._package_daily_all()
+        df = df[df["package_name"].isin(packages) & (df["day"] > end - timedelta(days=days)) & (df["day"] <= end)]
+        return df[["package_name", "day", "downloads"]]
+
     # --- batch: geography and networks ---------------------------------------------------------
     CITIES = [  # country_iso, country_name, region, city, lat, lon, weight
         ("US", "United States", "Virginia", "Ashburn", 39.04, -77.49, 14),
@@ -294,6 +323,12 @@ class SampleSource(Source):
     def rt_github_releases(self):
         return None
 
+    def rt_release_pulse(self):
+        return None
+
+    def rt_today(self):
+        return None
+
     # --- mirror health ------------------------------------------------------------------------
     def mirror_daily_requests(self, start, end):
         shares = (self.log.groupby(["status_class", "request_type"])
@@ -358,10 +393,13 @@ class SampleSource(Source):
     def release_lag(self):
         return None
 
+    def package_releases(self, package):
+        return None
+
     def package_version_daily(self, package):
         return None
 
-    def data_quality(self):
+    def data_quality(self, start, end):
         return None
 
     def model_runs(self):
@@ -411,7 +449,7 @@ class CassandraSource(Source):
         return None if df is None or df.empty else df["t"].iloc[0]
 
     def date_bounds(self):
-        end = datetime.now(timezone.utc).date()
+        end = now().date()
         return end - timedelta(days=89), end
 
     def package_daily(self, start, end):
@@ -419,52 +457,125 @@ class CassandraSource(Source):
         return self._df("SELECT * FROM batch_package_daily_downloads WHERE day >= %s AND day <= %s ALLOW FILTERING",
                         (start, end))
 
+    def top_packages(self, window_days):
+        # One snapshot (partition) per day; the newest is the current ranking of every package.
+        snapshots = self._df("SELECT DISTINCT as_of FROM batch_top_packages")
+        if snapshots is None or snapshots.empty:
+            return None
+        as_of = max(snapshots["as_of"])
+        df = self._df("SELECT * FROM batch_top_packages WHERE as_of = %s", (as_of,))
+        rank = f"rank_{window_days}d"
+        top = (df[df[rank].notna()]
+               .rename(columns={f"downloads_{window_days}d": "downloads", f"unique_ips_{window_days}d": "unique_ips", rank: "rank"})
+               [["rank", "package_name", "downloads", "unique_ips"]].sort_values("rank").reset_index(drop=True))
+        top["rank"] = top["rank"].astype(int)
+        top.attrs["as_of"] = as_of
+        return top
+
+    def package_trend(self, packages, end, days):
+        frames = [self._df("SELECT package_name, day, downloads FROM batch_package_daily_downloads "
+                           "WHERE package_name = %s AND day > %s AND day <= %s",
+                           (p, end - timedelta(days=days), end)) for p in packages]
+        if any(f is None for f in frames):
+            return None
+        frames = [f for f in frames if not f.empty]
+        return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame(columns=["package_name", "day", "downloads"])
+
     def location_daily(self, start, end):
         return self._per_day("batch_location_daily_downloads", start, end)
 
     def network_daily(self, start, end):
         return self._per_day("batch_network_daily_downloads", start, end)
 
+    # --- real time (rt_*, written by the speed layer): one partition per UTC day -------------
+    def _recent(self, table, column, span: timedelta, newest_first=True):
+        """The rows of the last `span` up to the dashboard's clock, by the timestamp column."""
+        until = now().replace(tzinfo=None)
+        since = until - span
+        df = self._per_day(table, since.date(), until.date())
+        if df is None or df.empty:
+            return df
+        df = df[(df[column] > since) & (df[column] <= until)]
+        return df.sort_values(column, ascending=not newest_first).reset_index(drop=True)
+
     def rt_minute(self):
-        today = datetime.now(timezone.utc).date()
-        return self._df("SELECT * FROM rt_mirror_minute WHERE day = %s", (today,))
+        return self._recent("rt_mirror_minute", "minute", timedelta(minutes=60), newest_first=False)
+
+    def rt_today(self):
+        """Downloads counted by the speed layer since midnight, for the chart that joins it with the batch view."""
+        today = now().date()
+        df = self._per_day("rt_mirror_minute", today, today)
+        if df is None or df.empty:
+            return None
+        return {"day": today, "downloads": int(df["downloads"].sum()), "until": df["minute"].max()}
 
     def rt_top_packages(self, window_min):
-        return self._df("SELECT * FROM rt_top_packages WHERE window = %s", (f"{window_min}m",))
+        df = self._df("SELECT * FROM rt_top_packages WHERE window = %s", (f"{window_min}m",))
+        if df is None or df.empty:
+            return df
+        # A ranking with fewer packages than the one before leaves the old ranks behind; keep the newest window only.
+        return df[df["updated_at"] == df["updated_at"].max()].sort_values("rank").reset_index(drop=True)
 
     def rt_surge_alerts(self):
-        return self._df("SELECT * FROM rt_surge_alerts WHERE day = %s", (datetime.now(timezone.utc).date(),))
+        return self._recent("rt_surge_alerts", "detected_at", timedelta(days=7))
 
     def rt_github_releases(self):
-        return self._df("SELECT * FROM rt_github_releases WHERE day = %s", (datetime.now(timezone.utc).date(),))
+        return self._recent("rt_github_releases", "event_ts", timedelta(hours=48))
+
+    def rt_release_pulse(self):
+        df = self._recent("rt_release_pulse", "release_ts", timedelta(days=7))
+        if df is None or df.empty:
+            return df
+        return df.sort_values(["downloads_since", "release_ts"], ascending=False).reset_index(drop=True)
 
     def mirror_daily_requests(self, start, end):
         return self._per_day("batch_mirror_daily_requests", start, end)
 
     def mirror_hourly(self, start, end):
-        return self._per_day("batch_mirror_hourly", start, end)
+        df = self._per_day("batch_mirror_hourly", start, end)
+        if df is None or df.empty:
+            return df
+        # The table has the UTC day and the hour of the day; pages use the hour as a timestamp.
+        df["hour"] = (pd.to_datetime(df["day"]) + pd.to_timedelta(df["hour"], unit="h")).dt.tz_localize("UTC")
+        return df.drop(columns="day").sort_values("hour").reset_index(drop=True)
 
     def heavy_clients(self):
         return self._df("SELECT * FROM batch_heavy_clients_daily WHERE day = %s",
-                        (datetime.now(timezone.utc).date() - timedelta(days=1),))
+                        (now().date() - timedelta(days=1),))
 
     def load_forecast(self):
-        return self._df("SELECT * FROM batch_load_forecast WHERE forecast_date = %s", (datetime.now(timezone.utc).date(),))
+        return self._df("SELECT * FROM batch_load_forecast WHERE forecast_date = %s", (now().date(),))
 
     def release_lag(self):
         return self._df("SELECT * FROM batch_release_lag LIMIT 5000")
 
+    def package_releases(self, package):
+        df = self._df("SELECT * FROM batch_release_lag WHERE package_name = %s", (package,))
+        # No row means no column either; the pages filter by column, so give the empty frame its columns.
+        if df is not None and df.empty:
+            return pd.DataFrame(columns=["package_name", "release_ts", "tag", "source", "version", "repo_name",
+                                         "peak_ts", "peak_downloads", "lag_hours", "downloads_7d", "computed_at"])
+        return df
+
     def package_version_daily(self, package):
         return self._df("SELECT * FROM batch_package_version_daily WHERE package_name = %s", (package,))
 
-    def data_quality(self):
-        return self._df("SELECT * FROM batch_data_quality LIMIT 5000")
+    def data_quality(self, start, end):
+        return self._per_day("batch_data_quality", start, end)
 
     def model_runs(self):
         return self._df("SELECT * FROM batch_model_runs LIMIT 100")
 
     def archive_share(self):
-        return None
+        """Served package files of the last 30 days, current versions against files under Archive/."""
+        end = now().date()
+        req = self._per_day("batch_mirror_daily_requests", end - timedelta(days=29), end)
+        if req is None or req.empty:
+            return None
+        served = req[req["status_class"].isin(["2xx", "3xx"]) & req["request_type"].isin(["Package file", "Archive"])]
+        by_type = served.groupby("request_type")["requests"].sum()
+        return pd.DataFrame({"kind": ["Current version", "Archived version"],
+                             "downloads": [int(by_type.get("Package file", 0)), int(by_type.get("Archive", 0))]})
 
 
 @st.cache_resource(show_spinner=False)

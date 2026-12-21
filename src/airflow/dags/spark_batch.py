@@ -1,6 +1,7 @@
-"""Daily Spark batch jobs: compaction of Flink's small files, then the two batch views.
+"""Daily Spark batch jobs: compaction of Flink's small files, then the batch views of the dashboard.
 
     compact_hdfs -> package_daily_downloads -> geo_daily_downloads
+        -> package_aggregates -> mirror_aggregates -> data_quality -> release_lag
 
 The order matters: a job that reads the Flink zones during a compaction can count rows twice, so
 the views are computed after it, and not at all if it fails. Each task asks the service
@@ -29,7 +30,15 @@ from airflow.sdk import dag, task
 log = logging.getLogger(__name__)
 
 RUNNER_URL = os.environ.get("SPARK_RUNNER_URL", "http://spark-runner:8077")
-JOBS = ("compact_hdfs", "package_daily_downloads", "geo_daily_downloads")
+JOBS = (
+    "compact_hdfs",
+    "package_daily_downloads",
+    "geo_daily_downloads",
+    "package_aggregates",
+    "mirror_aggregates",
+    "data_quality",
+    "release_lag",
+)
 POLL_S = 30
 
 

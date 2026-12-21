@@ -95,6 +95,60 @@ Written 2026-12-06. "Verified" means run on the dev stack on that date; the rest
   merged file and its sources together. HDFS has no atomic multi-file operation, so batch jobs must not run during a
   compaction; when Airflow schedules them, one DAG has to run them one after the other.
 
+### Speed layer: the temporal join and its 6 h delay (decided 2026-12-21, not built yet)
+
+- **The join:** Flink temporal join (`FOR SYSTEM_TIME AS OF`) of package downloads (probe side, `event_ts`) with the
+  latest upstream release per package (versioned side: `ReleaseEvent`s of the watch-list, `packages` unnested, version
+  time = GitHub's `event_ts`). It feeds the release columns of `rt_surge_alerts` and a new table `rt_release_pulse`
+  (downloads per release in the first 7 days, with the downloads of the tagged version apart; TTL like the other
+  release tables). `cran/*` repositories are left out of every `rt_*` table (see below); `rt_forecast_vs_actual` is
+  dropped.
+- **Why the join waits 6 h:** GitHub events reach us late, so the join has to wait until a release can no longer
+  arrive behind a download that it should be matched with. The versioned side's watermark is `fetched_ts - 6 h`:
+  `fetched_ts` only says "everything older than 6 h has arrived", the join itself runs on `event_ts`. Flink holds the
+  downloads in checkpointed state during the wait (about 40,000 rows), so no delayed Kafka topic is needed and a replay
+  of the 30-day Kafka retention gives the same rows as the live job. The GitHub source must not get an idle timeout,
+  or the join would stop waiting. The `rt_surge_alerts` row is written at detection without a release, and the
+  release columns are added about 6 h later; the dashboard shows "release check pending" meanwhile.
+- **Known limit, 3% of releases arrive later than 6 h:** measured on stage (events fetched from 2026-12-07,
+  `cran/*` excluded): upstream `ReleaseEvent`s are fetched a median 1.0 h after `event_ts` (p90 4.2 h, p99 15 h); for
+  the 582 releases that map to a CRAN package 2.9% are later than 6 h, 2.1% later than 12 h and 0.7% later than 24 h
+  (the late ones come from single repositories polled every 5 h). Downloads processed before such a release arrives
+  are not matched to it in the speed layer; `batch_release_lag` has the full history and corrects it. To cover 99%, the
+  delay would have to be 24 h, which makes the release columns of a live alert too old to be useful.
+- **Why `cran/*` is not in the speed layer:** `github.com/cran` is a volunteer-driven archive of CRAN publications and
+  its events arrive a day late (`PushEvent` median lag 21 h, 86% later than 6 h; 48 h would be needed for 96.5%).
+  The batch release lag keeps it as source `cran`.
+- **Why commits do not signal an incoming release:** `PushEvent`s are collected (24,878 on non-`cran/*` repositories),
+  but the payload has only the branch and the commit hashes, no messages. Among repositories that release at all, a
+  push to `main` or `master` in the last 3 days does not raise the chance of a release in the days 3-10 after
+  (36.6% with a push, 37.7% without): a push shows an active repository, not an imminent release. Pushes also reach
+  us a median 23 h late, and only 325 of 736 releases had a push in the 3 days before that had already been received
+  when the release arrived. There are no tag `CreateEvent`s in the feed (6,724 `CreateEvent`s, all branches).
+- **The mirror syncs once a day** and may lag CRAN by up to 2 days, so new versions appear on the mirror in daily
+  steps. On stage, the first download of a release's tagged version comes a median 47 h after the GitHub release
+  (204 of 281 releases within 7 days; 36 within 24 h, 108 within 48 h, 166 within 72 h). This is why the pulse horizon
+  is 7 days and its numbers are shown by day or in 6 h buckets, not by hour.
+
+### Speed layer: built and checked on dev with replayed stage data (2026-12-21)
+
+- **How it was checked:** 14 days of stage data (2026-12-07..20) copied into dev (`deploy/seed_dev_from_stage.sh`),
+  replayed into `replay_*` Kafka topics hour by hour (`deploy/replay_to_kafka.sh`; 333 of the 336 hours, the last 3 had
+  not been compacted and the first version of the producer skipped them), and the four `rt_*` jobs run on it. The
+  Cassandra tables were compared with the same numbers computed independently in DuckDB: minute totals, releases, top
+  packages of both windows and all 11 surge alerts with their release tags are identical. `rt_release_pulse` is
+  identical for all 473 releases that arrived on time; 9 of 486 releases are missing, all of them more than 6 h late
+  (98.6% of the attributed downloads are there).
+- **Releases must be sorted before the versioned view.** The "latest release per package" deduplication silently drops
+  a release that arrives after a newer one of the same package, and GitHub lists the newest first, so two releases of
+  one fetch lost the older version and its downloads. An `OVER` window on the event time in front of it sorts them
+  (an `ORDER BY` in a view is removed by the optimizer). It also drops releases more than 6 h late altogether.
+- **Catching up needs off-heap memory.** Reading a backlog at full speed (a restart, a replay) ran the TaskManager out
+  of direct memory with the default `FLINK_TM_OFFHEAP_SIZE=0`, and the jobs restarted in a loop. With 384 MB off-heap
+  (process size 3.5 GB) they ran through.
+- **Surge thresholds:** at least 20 client IPs in the hour and 3 times the 24 h average: about one alert a day on this
+  data. At 10 IPs it was 33 a day, mostly one-off bursts.
+
 ## Facts worth a table or a paragraph
 
 - **Small files:** Flink finalizes one Parquet file per subtask at every checkpoint, which is 180 files per hour
@@ -211,6 +265,31 @@ the output (screenshots or logs) when writing the tests.
 - Limit: it shows that a service answers and that data flows, not that the data is correct (bad-record rates are not
   checked). The check of Flink counts running jobs against `HEALTH_EXPECT_FLINK_JOBS` (3) and TaskManagers against
   `HEALTH_EXPECT_TASKMANAGERS` (1 by default, 2 in the stage and prod env files; WARN with fewer, FAIL with none).
+
+## Public access through the cluster ingress (added 2026-12-21)
+
+- **Why:** an addition beyond the planned scope, to make the project more interesting to show: the dashboard can be
+  opened from outside the lab network, behind a password.
+- The dashboard and the health endpoint of both VMs are published by the nginx ingress of the Akira Kubernetes cluster:
+  `bigcran.mi2.ai/{main,stage}/health` and `bigcran.mi2.ai/{main,stage}/dashboard` (GitOps repository
+  `namespace-cran-mirror`: a Service and Endpoints pointing at the VM address, and an Ingress). Milestone 2 describes
+  Streamlit but not how users reach it. The health addresses were `bigcran.mi2.ai/{main,stage}` before.
+- **Why the ingress and not a proxy on the VM:** the cluster already has the public host name, a TLS certificate and
+  the route used for the health checks; the VMs stay on the internal network. No Calico rule was added: the request
+  leaves from the ingress controller, on which the repository's policy dump of 2026-12-20 shows no restriction.
+- **Why one login at the ingress (basic auth, one shared user) and not in Streamlit:** no application code, and it
+  covers pages, assets and the websocket alike. `http://` is redirected to `https://`. Limits: a shared password, no
+  per-user accounts; its hash is in the Git repository unencrypted; the VM's port 8501 has no login inside the lab
+  network; the health addresses are open, so anyone can see which services are up.
+- **Personal data:** the Mirror health page shows the raw IP addresses of heavy clients. The login limits who sees them;
+  masking them would be the next step if access widens. Mention in the data protection or limitations section.
+- **Path prefix:** each dashboard serves under its public path (`DASHBOARD_BASE_PATH`, Streamlit `baseUrlPath`), so the
+  ingress passes requests unchanged. Two things assumed the root and were changed: the world map URL (`theme.py`) and
+  the health service's dashboard check (`HEALTH_DASHBOARD_URL`).
+- **Verified on dev (2026-12-21),** in a temporary container with the prefix `stage/dashboard`: page, `_stcore/health`,
+  the map file and a websocket upgrade answer under the prefix; with no prefix the root still works. The health check
+  answered OK with the prefix `main/dashboard` and at the root; 25 unit tests of `src/healthcheck` pass. **Not tested:**
+  the ingress routes, the login and the maps in a browser; not deployed on stage or prod.
 
 ## Real data observations (stage, 2026-12-06)
 

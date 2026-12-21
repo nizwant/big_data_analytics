@@ -193,7 +193,7 @@ def check_mlflow(cfg):
 
 def check_dashboard(cfg):
     # Streamlit's own health route: the server runs; it does not query Cassandra.
-    url = f"{cfg.dashboard_url}/_stcore/health"
+    url = f"{cfg.dashboard_url.rstrip('/')}/_stcore/health"
     try:
         with urllib.request.urlopen(url, timeout=cfg.timeout_s) as r:
             body = r.read(64).decode("utf-8", "replace").strip()

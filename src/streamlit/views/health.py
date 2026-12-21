@@ -13,7 +13,7 @@ t.header("Mirror health", "Is the mirror healthy, who generates the load, and wh
 # --- Requests by status and type -------------------------------------------------------------
 req = src.mirror_daily_requests(start, end)
 if req is None or req.empty:
-    t.empty_state("Requests by status and type", "batch_mirror_daily_requests", "new Spark job (Phase 2)")
+    t.empty_state("Requests by status and type", "batch_mirror_daily_requests", "Spark job mirror_aggregates")
 else:
     if src.is_demo:
         t.demo_badge("status and request-type mix measured in the sample hour, scaled over synthesised days.")
@@ -48,6 +48,38 @@ else:
         fig.update_xaxes(tickformat=".0%", range=[0, (mix / mix.sum()).max() * 1.2])
         fig.update_layout(hovermode="closest", bargap=0.35)
         t.chart(fig, 300, legend=False)
+
+# --- Bandwidth ---------------------------------------------------------------------------------
+st.divider()
+t.section("Bandwidth", "Data served per day, and the average by hour of the day (UTC).")
+hourly = src.mirror_hourly(start, end)
+if hourly is None or hourly.empty:
+    t.empty_state("Bandwidth", "batch_mirror_hourly", "Spark job mirror_aggregates")
+else:
+    if src.is_demo:
+        t.demo_badge("mean response size of the sample hour, scaled over synthesised hours.")
+    hourly = hourly.assign(day=hourly["hour"].dt.date, hod=hourly["hour"].dt.hour)
+    per_day = hourly.groupby("day")["bytes_sent"].sum()
+    by_hod = hourly.groupby("hod")["bytes_sent"].mean()
+    peak = hourly.loc[hourly["bytes_sent"].idxmax()]
+    c1, c2, c3 = st.columns(3)
+    c1.metric("Data served in period", t.fmt_bytes(per_day.sum()))
+    c2.metric("Busiest day", t.fmt_bytes(per_day.max()), str(per_day.idxmax()), delta_color="off")
+    c3.metric("Peak hour", t.fmt_bytes(peak["bytes_sent"]), f"{peak['hour']:%Y-%m-%d %H}:00 UTC", delta_color="off")
+    left, right = st.columns(2)
+    with left:
+        fig = go.Figure(go.Bar(x=pd.to_datetime(per_day.index), y=per_day.values / 1e9, marker_color=t.BLUE,
+                               hovertemplate="%{y:,.1f} GB<extra></extra>"))
+        fig.update_yaxes(title_text="GB per day")
+        fig.update_layout(bargap=0.25)
+        t.chart(fig, 280, legend=False)
+    with right:
+        fig = go.Figure(go.Bar(x=by_hod.index, y=by_hod.values / 1e9, marker_color=t.BLUE,
+                               hovertemplate="%{x}:00 UTC: %{y:,.2f} GB<extra></extra>"))
+        fig.update_yaxes(title_text="GB per hour, mean")
+        fig.update_xaxes(dtick=3, title_text="Hour of the day (UTC)")
+        fig.update_layout(bargap=0.2, hovermode="closest")
+        t.chart(fig, 280, legend=False)
 
 # --- Load and forecast -------------------------------------------------------------------------
 st.divider()
@@ -116,12 +148,35 @@ else:
 st.divider()
 a, b = st.columns(2)
 with a:
-    t.section("Data quality", "Rejected records per day by reason, and poller duplicates.")
-    dq = src.data_quality()
+    t.section("Data quality", "Records the ingest jobs rejected, by reason, and the share of all records.")
+    dq = src.data_quality(start, end)
     if dq is None:
-        t.empty_state("Data quality", "batch_data_quality", "new Spark job (Phase 2)")
+        t.empty_state("Data quality", "batch_data_quality", "Spark job data_quality")
+    elif dq.empty:
+        st.info("No records counted in this period.", icon=":material/hourglass_empty:")
     else:
-        st.dataframe(dq, hide_index=True, width="stretch")
+        is_ok = dq["reason"] == "accepted"
+        ok, bad = dq[is_ok], dq[~is_ok]
+        for source in sorted(dq["source"].unique()):
+            n_ok = int(ok.loc[ok["source"] == source, "records"].sum())
+            n_bad = int(bad.loc[bad["source"] == source, "records"].sum())
+            st.metric(source.replace("_", " "), f"{n_bad / max(n_ok + n_bad, 1):.3%} rejected",
+                      f"{n_bad:,} of {n_ok + n_bad:,} records", delta_color="off")
+        if bad.empty:
+            st.success("No records were rejected in this period.", icon=":material/check_circle:")
+        else:
+            bad = bad.assign(day=pd.to_datetime(bad["day"]), kind=bad["source"] + " · " + bad["reason"])
+            daily = bad.pivot_table(index="day", columns="kind", values="records", aggfunc="sum", fill_value=0)
+            fig = go.Figure()
+            for kind, color in zip(daily.columns, [t.BLUE, t.ORANGE, t.AQUA, *t.SEQ]):
+                fig.add_bar(x=daily.index, y=daily[kind], name=kind, marker_color=color,
+                            hovertemplate="%{y:,}<extra>" + kind + "</extra>")
+            fig.update_layout(barmode="stack", bargap=0.25)
+            t.chart(fig, 260)
+            totals = (bad.groupby(["source", "reason"], as_index=False)["records"].sum()
+                      .sort_values("records", ascending=False))
+            st.dataframe(totals, hide_index=True, width="stretch",
+                         column_config={"records": st.column_config.NumberColumn("Records", format="%d")})
 with b:
     t.section("Models in use", "Registered model, last training and its validation score.")
     mr = src.model_runs()

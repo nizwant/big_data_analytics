@@ -5,6 +5,7 @@ Reads Cassandra when CASSANDRA_HOSTS is set (e.g. CASSANDRA_HOSTS=localhost); ot
 the sample log example_data/cran_logs_1h.txt and labels every synthesised number as demo data.
 """
 
+import os
 from datetime import timedelta
 
 import streamlit as st
@@ -41,6 +42,8 @@ with st.sidebar:
     st.divider()
     fresh = source.freshness()
     st.caption(f"**Source:** {source.name}")
+    if os.environ.get("DASHBOARD_NOW", "").strip():
+        st.caption(f":material/history: **Clock pinned** to {data.now():%d %b %Y %H:%M} UTC (old or replayed data)")
     if fresh is not None:
         st.caption(f"**Batch data as of:** {fresh:%d %b %Y %H:%M} UTC")
     if data.CASSANDRA_ERROR:

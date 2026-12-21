@@ -22,6 +22,8 @@ if loc is None or loc.empty:
                   "run of the Spark job geo_daily_downloads")
     st.stop()
 
+# Unknown countries ("ZZ") have no name, and a grouping would drop their rows.
+loc = loc.assign(country_name=loc["country_name"].fillna("Unknown"))
 country = (loc.groupby(["country_iso", "country_name"])
            .agg(downloads=("downloads", "sum"), unique_ips=("unique_ips", "sum"),
                 failed=("failed_requests", "sum"))

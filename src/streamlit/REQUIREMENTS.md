@@ -115,9 +115,9 @@ The landing page: “How busy is the mirror and what do people download?”
 | KPI tiles | Downloads yesterday and change against the 7-day average; unique IPs; failed requests; active packages (at least 1 download) | `batch_package_daily_downloads` | Now |
 | Daily downloads line | Total per day over the range, with a 7-day rolling mean | `batch_package_daily_downloads` | Now |
 | Platform split | Source, Windows and macOS downloads per day, as a 100% stacked area | `batch_package_daily_downloads` | Now |
-| Top-N packages table | Rank by downloads over the range, with unique IPs, downloads per IP and a sparkline | `batch_package_daily_downloads` | Now (full scan, cached) |
+| Top-N packages table | Rank by downloads over the last day, 7, 30 or 90 days, with unique IPs, downloads per IP and a 30-day sparkline | `batch_top_packages` (falls back to `batch_package_daily_downloads`) | Now |
 | Package drill-down | One package: daily downloads, unique IPs, platform split, failed requests | `batch_package_daily_downloads` | Now |
-| Concentration | Share of downloads from the top 10 and top 100 packages (long-tail curve) | `batch_package_daily_downloads` | Now |
+| Concentration | Share of downloads from the top 10 and top 100 packages (long-tail curve) of the chosen window | `batch_top_packages` | Now |
 
 ### 2. Geography and networks (available now)
 
@@ -151,12 +151,12 @@ The landing page: “How busy is the mirror and what do people download?”
 | Element | Analytic | Source | Ready |
 | --- | --- | --- | --- |
 | Failed requests trend | Failed download requests per day, overall and per package | `batch_package_daily_downloads` | Now |
-| Status breakdown | Requests per day by status class (2xx, 3xx, 404, other 4xx, 5xx) and by request type (package, index, web, archive) | `batch_mirror_daily_requests` (new) | ORCH / new Spark job |
-| Bandwidth | GB served per hour and day, peak hour | `batch_mirror_hourly` (new) | New Spark job |
+| Status breakdown | Requests per day by status class (2xx, 3xx, 404, other 4xx, 5xx) and by request type (package, index, web, archive) | `batch_mirror_daily_requests` | Now |
+| Bandwidth | GB served per hour and day, peak hour | `batch_mirror_hourly` | Now |
 | Heavy-client share | Share of sessions and requests classified as heavy per day; table of flagged clients (IP, ASN, country, rate) | `batch_heavy_clients_daily` (new) | ML-B |
 | Load forecast | Next 7 days of hourly downloads with a confidence band, against actuals; suggested low-traffic maintenance windows | `batch_load_forecast` (new) | BL-A |
 | Active vs dormant packages | Packages split by recent downloads and GitHub activity (optional clustering, task F) | `batch_package_activity` (new) | BL-F / BL-C |
-| Data quality | Rejected records per day by reason; GitHub poller duplicates | `batch_data_quality` (new) | New Spark job |
+| Data quality | Rejected records per day, source and reason, and the rejected share of all records (rows with reason `accepted` hold the records that passed) | `batch_data_quality` | Now |
 
 ### 5. Version adoption and lag (needs BL-C)
 
@@ -164,28 +164,28 @@ The landing page: “How busy is the mirror and what do people download?”
 
 | Element | Analytic | Source | Ready |
 | --- | --- | --- | --- |
-| Release timeline | GitHub release and tag events of a package, overlaid on its hourly downloads | `batch_release_lag`, `batch_package_version_daily` (new) | BL-C |
-| Lag per release | Hours from the release tag (and from the `cran/*` publication) to the download peak | `batch_release_lag` | BL-C |
-| Version migration curve | Share of downloads per version per day after a release (stacked area) | `batch_package_version_daily` (new) | New Spark job (easy: the field exists) |
-| Lag distribution | Histogram of lag across all packages in the range; median, p90 | `batch_release_lag` | BL-C |
+| Release timeline | Measured GitHub releases of a package, overlaid on its daily downloads | `batch_release_lag`, `batch_package_daily_downloads` | Now |
+| Lag per release | Hours from the release tag (and from the `cran/*` publication) to the peak hour of that version's downloads | `batch_release_lag` | Now |
+| Version migration curve | Share of downloads per version per day after a release (stacked area) | `batch_package_version_daily`  | Now |
+| Lag distribution | Histogram of lag across all measured releases, upstream and `cran` apart; median, p90 | `batch_release_lag` | Now |
 
 ## Data contract: tables the dashboard reads
 
-The dashboard reads 3 existing tables and needs 14 new ones (10 batch, 4 real-time). Each new table is shaped for one query, following the Milestone 2 rule of one Cassandra table per query. Columns are proposals for the owners of each job to confirm. Every table carries `computed_at`, so the sidebar can show freshness.
+The dashboard reads 9 existing tables (the 3 first batch tables, the 5 of the Phase 2 jobs and `batch_release_lag`) and needs 8 new ones (4 batch, 4 real-time; the three live-model tables below come on top). Each new table is shaped for one query, following the Milestone 2 rule of one Cassandra table per query. Columns are proposals for the owners of each job to confirm. Every table carries `computed_at`, so the sidebar can show freshness.
 
 ### New batch tables (Spark, daily through Airflow)
 
 | Table | Primary key | Columns | Source in HDFS | Owner task |
 | --- | --- | --- | --- | --- |
-| `batch_top_packages_daily` | ((day), rank) | package\_name, downloads, unique\_ips | package\_downloads | Small addition to `package_daily_downloads` |
-| `batch_mirror_daily_requests` | ((day), status\_class, request\_type) | requests, bytes\_sent, unique\_ips | clean/cran\_mirror\_logs | New Spark job |
-| `batch_mirror_hourly` | ((day), hour) | requests, downloads, bytes\_sent, unique\_ips, failed\_requests | clean/cran\_mirror\_logs, package\_downloads | New Spark job (also the input for BL-A) |
-| `batch_package_version_daily` | ((package\_name), day, version) | downloads, unique\_ips | package\_downloads | New Spark job |
-| `batch_release_lag` | ((package\_name), release\_ts, tag) | source (upstream or cran), version, peak\_ts, lag\_hours, downloads\_7d | github\_repo\_updates + package\_downloads | BL-C |
+| `batch_top_packages` | ((as\_of), package\_name) | downloads\_{1,7,30,90}d, unique\_ips\_{1,7,30,90}d, rank\_{1,7,30,90}d | package\_downloads | Spark `package_aggregates` (exists). Replaces `batch_top_packages_daily`, which cannot rank a month: a package that is 150th every day is in no day's top 100. One snapshot per day, windows ending on `as_of`, unique\_ips distinct over the window; the newest partition is the full ranking |
+| `batch_mirror_daily_requests` | ((day), status\_class, request\_type) | requests, bytes\_sent, unique\_ips | clean/cran\_mirror\_logs | Spark `mirror_aggregates` (exists) |
+| `batch_mirror_hourly` | ((day), hour) | requests, downloads, bytes\_sent, unique\_ips, failed\_requests | clean/cran\_mirror\_logs, package\_downloads | Spark `mirror_aggregates` (exists; also the input for BL-A) |
+| `batch_package_version_daily` | ((package\_name), day, version) | downloads, unique\_ips | package\_downloads | Spark `package_aggregates` (exists) |
+| `batch_release_lag` | ((package\_name), release\_ts, tag, source) | version, repo\_name, peak\_ts, peak\_downloads, lag\_hours, downloads\_7d | github\_repo\_updates + package\_downloads | Spark `release_lag` (exists) |
 | `batch_heavy_clients_daily` | ((day), ip) | session\_count, requests, heavy\_score, asn, country\_iso | clean/cran\_mirror\_logs + model | ML-B |
 | `batch_load_forecast` | ((forecast\_date), target\_hour) | predicted, lower, upper, model\_version | batch\_mirror\_hourly + model | BL-A |
 | `batch_package_activity` | ((snapshot\_date), package\_name) | downloads\_30d, releases\_90d, cluster | several | BL-F (optional) |
-| `batch_data_quality` | ((day), source, reason) | records | raw/\*\_bad | New Spark job |
+| `batch_data_quality` | ((day), source, reason) | records (reason `accepted` = records that passed) | raw/\*\_bad, clean/cran\_mirror\_logs, clean/github\_repo\_updates | Spark `data_quality` (exists) |
 | `batch_model_runs` | ((model\_name), trained\_at) | mlflow\_run\_id, metric\_name, metric\_value, verdict | MLflow run | ML-B, BL-A |
 
 ### New real-time tables (Flink, TTL 48 h unless noted)
@@ -194,8 +194,9 @@ The dashboard reads 3 existing tables and needs 14 new ones (10 batch, 4 real-ti
 | --- | --- | --- | --- |
 | `rt_mirror_minute` | ((day), minute) | requests, downloads, bytes\_sent, errors\_4xx, errors\_5xx, unique\_ips | cran\_mirror\_logs\_clean, cran\_mirror\_package\_downloads |
 | `rt_top_packages` | ((window), rank) with window in {15m, 60m} | package\_name, downloads, unique\_ips, updated\_at | cran\_mirror\_package\_downloads |
-| `rt_surge_alerts` | ((day), detected\_at, package\_name) | window\_count, baseline, factor, release\_tag | cran\_mirror\_package\_downloads (+ github\_repo\_updates\_clean) |
-| `rt_github_releases` | ((day), event\_ts, repo\_name), TTL 30 days | event\_type, release\_tag, packages, source | github\_repo\_updates\_clean |
+| `rt_surge_alerts` | ((day), detected\_at, package\_name) | window\_count, baseline, factor, release\_tag, hours\_since\_release, release\_checked\_at | cran\_mirror\_package\_downloads (+ github\_repo\_updates\_clean). The row is written at detection; the three release columns are filled about 6 h later by the temporal join, so an empty `release_checked_at` means "release check pending", not "no release". Upstream releases only, never `cran/*`; about 3% of releases arrive later than 6 h and are not matched |
+| `rt_release_pulse` (TTL 30 days) | ((day), release\_ts, package\_name) | repo\_name, release\_tag, downloads\_since, unique\_ips\_since, new\_version\_downloads, updated\_at | cran\_mirror\_package\_downloads + github\_repo\_updates\_clean (temporal join, 7-day horizon, about 6 h behind). The mirror syncs once a day, so show it by day |
+| `rt_github_releases` | ((day), event\_ts, repo\_name), TTL 30 days | event\_type, release\_tag, packages | github\_repo\_updates\_clean (upstream repositories only; `cran/*` events arrive about a day late and stay in the batch views) |
 
 The 30-day TTL on `rt_github_releases` follows the team’s earlier decision (21 to 30 days for release tables). It still needs a justification in the Deliverable 3 report.
 
@@ -207,7 +208,7 @@ In the final version, models are trained in Spark, registered in MLflow, and loa
 | --- | --- | --- | --- |
 | `rt_client_scores` (TTL 48 h) | ((day), ip, session\_start) | heavy\_score, is\_heavy, requests\_so\_far, rate\_per\_min, model\_version, scored\_at | Flink job loading the heavy-client model from the MLflow registry (ML-B) |
 | `rt_heavy_share_minute` (TTL 48 h) | ((day), minute) | sessions, heavy\_sessions, requests, heavy\_requests | Same Flink job |
-| `rt_forecast_vs_actual` (TTL 7 days) | ((day), hour) | predicted, lower, upper, actual\_so\_far, deviation | Flink job joining `batch_load_forecast` with live hourly counts (BL-A) |
+| ~~`rt_forecast_vs_actual`~~ (dropped 2026-12-21) | | | The page joins `batch_load_forecast` with the hourly sum of `rt_mirror_minute` instead |
 
 The model version is stored on every scored row, so the dashboard can show which registered model produced the numbers on screen.
 
@@ -223,13 +224,12 @@ The model version is stored on every scored row, so the dashboard can show which
 The build can start now on pages 1 and 2. They depend on nothing but the three existing tables, and each later phase adds pages as other people’s tasks land.
 
 1. **Phase 1 (done in the initial version):** the app skeleton, the sidebar, pages 1 (Overview) and 2 (Geography and networks), empty states for everything else, a compose service and a health check. It needs only the merged PR stack and a run of the two Spark jobs.
-2. **Phase 2, small Spark additions (no ML):** `batch_top_packages_daily`, `batch_mirror_daily_requests`, `batch_mirror_hourly`, `batch_package_version_daily` and `batch_data_quality`. These fill the status, bandwidth, version-migration and data-quality elements. They are cheap and make the health and adoption pages useful before any model exists.
+2. **Phase 2, small Spark additions (no ML, built):** `batch_top_packages`, `batch_mirror_daily_requests`, `batch_mirror_hourly`, `batch_package_version_daily` and `batch_data_quality`. These fill the status, bandwidth, version-migration and data-quality elements. They are cheap and make the health and adoption pages useful before any model exists.
 3. **Phase 3, with SL-1:** page 3 (Real-time demand) and the merged “today so far” chart.
 4. **Phase 4, with ML-B, BL-A, BL-C:** heavy-client share, load forecast and release lag, as each table appears.
 
 ### Open questions
 
-- Who builds the Phase 2 Spark tables? They aren’t in the backlog, and without them pages 4 and 5 stay mostly empty until the models land.
 - Should the cloud vs consumer split use a hand-kept list of ASNs in the app, or a category column computed in `geo_daily_downloads`?
 - Do live top-N rankings count downloads or distinct IPs? This spec proposes distinct IPs, to damp crawlers.
 - What are the Deliverable 3 requirements? They may ask for specific visualisations or a demo of model inference, which would change the priorities.

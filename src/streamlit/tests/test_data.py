@@ -83,3 +83,78 @@ def test_cassandra_missing_table_is_none_and_dates_convert():
     assert src.rt_minute() is None
     assert src.load_forecast() is None
     assert src.network_daily(day, day + timedelta(days=1)) is None
+
+
+def test_sample_top_packages_rank_every_window(sample):
+    for window in (1, 7, 30, 90):
+        top = sample.top_packages(window)
+        assert list(top["rank"]) == list(range(1, len(top) + 1))
+        assert top["downloads"].is_monotonic_decreasing and (top["downloads"] > 0).all()
+        assert top.attrs["as_of"] == sample.end
+    # A longer window holds the shorter ones.
+    assert sample.top_packages(90)["downloads"].sum() > sample.top_packages(7)["downloads"].sum()
+
+
+def test_cassandra_top_packages_takes_the_newest_snapshot_and_the_window():
+    from cassandra.util import Date
+    new = date(2026, 12, 19)
+    rows = [
+        {"as_of": Date(new), "package_name": "a", "downloads_1d": 0, "downloads_30d": 5, "unique_ips_1d": 0,
+         "unique_ips_30d": 2, "rank_1d": None, "rank_30d": 2},
+        {"as_of": Date(new), "package_name": "b", "downloads_1d": 3, "downloads_30d": 9, "unique_ips_1d": 1,
+         "unique_ips_30d": 4, "rank_1d": 1, "rank_30d": 1},
+    ]
+    src = data.CassandraSource(FakeSession({"batch_top_packages": rows}))
+    day = src.top_packages(1)
+    assert list(day["package_name"]) == ["b"] and day.attrs["as_of"] == new  # a had no download that day
+    month = src.top_packages(30)
+    assert list(month["package_name"]) == ["b", "a"] and list(month["rank"]) == [1, 2]
+    assert list(month["downloads"]) == [9, 5] and list(month["unique_ips"]) == [4, 2]
+    assert data.CassandraSource(FakeSession({})).top_packages(30) is None
+
+
+def test_cassandra_hourly_has_a_utc_timestamp_per_hour():
+    from cassandra.util import Date
+    rows = [{"day": Date(date(2026, 12, 20)), "hour": 5, "bytes_sent": 7}]
+    hourly = data.CassandraSource(FakeSession({"batch_mirror_hourly": rows})).mirror_hourly(date(2026, 12, 20), date(2026, 12, 20))
+    assert hourly["hour"].iloc[0].isoformat() == "2026-12-20T05:00:00+00:00"
+
+
+def test_cassandra_archive_share_counts_served_package_files():
+    from cassandra.util import Date
+    day = Date(date(2026, 12, 20))
+    rows = [
+        {"day": day, "status_class": "2xx", "request_type": "Package file", "requests": 70},
+        {"day": day, "status_class": "3xx", "request_type": "Archive", "requests": 10},
+        {"day": day, "status_class": "404", "request_type": "Archive", "requests": 99},
+        {"day": day, "status_class": "2xx", "request_type": "Index", "requests": 99},
+    ]
+    share = data.CassandraSource(FakeSession({"batch_mirror_daily_requests": rows})).archive_share()
+    # The fake session answers every one of the 30 daily queries with the same rows.
+    assert list(share["downloads"]) == [70 * 30, 10 * 30]
+
+
+def test_pinned_clock(monkeypatch):
+    monkeypatch.setenv("DASHBOARD_NOW", "2026-12-20T20:58:00Z")
+    assert data.now().isoformat() == "2026-12-20T20:58:00+00:00"
+
+
+def test_cassandra_live_minutes_are_the_last_hour_oldest_first(monkeypatch):
+    from datetime import datetime
+    monkeypatch.setenv("DASHBOARD_NOW", "2026-12-20T00:30:00Z")
+    at = datetime(2026, 12, 20, 0, 30)
+
+    class ByDay:
+        def execute(self, cql, params=()):
+            (day,) = params
+            # newest first, as the table's clustering order returns them
+            return [{"minute": m} for m in (at - timedelta(minutes=n) for n in range(0, 90)) if m.date() == day]
+
+    mins = data.CassandraSource(ByDay()).rt_minute()
+    assert list(mins["minute"]) == [at - timedelta(minutes=n) for n in range(59, -1, -1)]  # across midnight
+
+
+def test_cassandra_package_without_a_release_keeps_the_columns():
+    src = data.CassandraSource(FakeSession({"batch_release_lag": []}))
+    releases = src.package_releases("rlang")
+    assert releases.empty and releases[releases["source"] == "cran"].empty

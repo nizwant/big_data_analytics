@@ -20,7 +20,7 @@ Milestone 1 allocation table: a default, not an assignment.
 | Flink | 3 ingest jobs: validation, Avro, raw and clean Parquet to HDFS. Two TaskManagers on stage/prod (profile `ha`), 7 of 14 slots free; dev runs one, 4 of 7 slots free (CRAN jobs at parallelism 1); a job container cancels the old copy of its job when it starts | `src/pyflink/` |
 | HDFS | `/data/raw/…`, `/data/clean/…`, partitioned `dt=YYYY-MM-DD/hr=HH` | |
 | Spark | `package_daily_downloads`, `geo_daily_downloads` (both run by hand), `heavy_clients_poc` | `src/spark/jobs/` |
-| Cassandra | Keyspace `cran_analytics`: `batch_package_daily_downloads`, `batch_location_daily_downloads`, `batch_network_daily_downloads`. No `rt_*` tables | `deploy/cassandra_init.sh` |
+| Cassandra | Keyspace `cran_analytics`: `batch_package_daily_downloads`, `batch_location_daily_downloads`, `batch_network_daily_downloads`, `batch_top_packages`, `batch_package_version_daily`, `batch_mirror_daily_requests`, `batch_mirror_hourly`, `batch_data_quality`, `batch_release_lag`. No `rt_*` tables | `deploy/cassandra_init.sh` |
 | MLflow | Tracking server and registry; experiment `heavy-clients-poc` | `src/mlflow/` |
 | Monitoring | Health endpoint for Uptime Kuma | `src/healthcheck/` |
 
@@ -93,7 +93,17 @@ Open items from the deployment of 2026-12-06 (`conversations/zetrextjg-2026-12-0
   - Flink 1.20 has no Cassandra SQL connector, so the PyFlink job writes with the Python `cassandra-driver`.
     Upserts are idempotent, so at least once is enough;
   - a 1-minute watermark delay for the windowed jobs;
-  - the latency target is 5–10 s.
+  - the latency target is 5–10 s;
+  - the temporal join (decided 2026-12-21, details in `deliverables/Milestone_3_notes.md`): downloads joined to the
+    latest upstream release of the package, on `event_ts`, with the GitHub side's watermark at `fetched_ts - 6 h`
+    and no idle timeout on that source. The release columns of `rt_surge_alerts` and the new `rt_release_pulse`
+    (7-day horizon) are therefore about 6 h behind; the rest of the `rt_*` tables are not. `cran/*` stays out of all
+    `rt_*` tables; `rt_forecast_vs_actual` is dropped. **Known limit for the report: 2.9% of the package-mapped
+    releases arrive later than 6 h** (measured on stage, `deliverables/Milestone_3_notes.md`); the speed layer does
+    not match them and `batch_release_lag` corrects it. Build it only after the `batch_*` tables are done.
+- **State 2026-12-21:** the four jobs (`src/pyflink/rt_*.py`, compose profile `speed`) and the tables are built and
+  checked on dev with replayed stage data (`deliverables/Milestone_3_notes.md`). Not on stage or prod; not committed.
+  Open: the dashboard page, the health check's job count, latency on live data, a restart test on live data.
 - **Inputs:** `cran_mirror_package_downloads` (`package_name`, `package_version`, `artifact_type`, `outcome`),
   `cran_mirror_logs_clean` (every request, with `status`), and `github_repo_updates_clean` (`event_type`,
   `release_tag`, `packages`).
@@ -198,9 +208,13 @@ Open items from the deployment of 2026-12-06 (`conversations/zetrextjg-2026-12-0
   pages (overview, real-time demand, geography and networks, mirror health, version adoption), reading only
   Cassandra; the overview and geography pages run on the three batch tables, every other element shows which task
   fills its table. Without Cassandra it runs on `example_data/cran_logs_1h.txt` (synthesised parts marked *Demo*).
-  The health endpoint checks it (`dashboard`). The tables it expects from SL-1, ML-B, BL-A, BL-C and from new Phase 2
-  Spark jobs (`batch_mirror_daily_requests`, `batch_mirror_hourly`, `batch_top_packages_daily`,
-  `batch_package_version_daily`, `batch_data_quality`) are specified in `src/streamlit/REQUIREMENTS.md`. Not yet run on stage.
+  The health endpoint checks it (`dashboard`). The tables it expects from SL-1, ML-B, BL-A and BL-C are specified in
+  `src/streamlit/REQUIREMENTS.md`. The Phase 2 Spark jobs (`package_aggregates`, `mirror_aggregates`, `data_quality`:
+  `batch_top_packages`, `batch_package_version_daily`, `batch_mirror_daily_requests`, `batch_mirror_hourly`,
+  `batch_data_quality`) are built on `feat/batch-aggregates` and run daily in the DAG `spark_batch`. Not yet run on stage.
+  Public access (2026-12-21): `https://bigcran.mi2.ai/{main,stage}/dashboard` behind a login; written, not yet
+  pushed or deployed (`deploy/README.md`, "Public addresses"). The Mirror health page lists raw client IPs of heavy
+  clients, which everyone with the shared login can see.
 - **Can start now** on the three batch tables: downloads per package and day; per country, region and city (with the
   city's coordinates, so a map works); per network (ASN, e.g. consumer ISP vs cloud). Waiting on other tasks: the
   real-time view (SL-1), adoption (BL-C), bot share (ML-B), the forecast (BL-A).
@@ -235,16 +249,22 @@ Open items from the deployment of 2026-12-06 (`conversations/zetrextjg-2026-12-0
 - **Lead:** Mateusz (PySpark). **Taken by:**
 - **Why:** Milestone 1 deliverable 2 (version adoption and lag analytics) and business case C. Method: peak detection
   on the hourly series after the release timestamp, plus version migration curves.
-- **State:** nothing, but the inputs exist:
+- **State:** built on `feat/batch-aggregates`: the Spark job `release_lag` (`src/spark/jobs/release_lag.py`) fills
+  `batch_release_lag` and runs daily in the DAG `spark_batch`. Method: a release is a `ReleaseEvent` or tag creation;
+  its tag's version number is matched with `package_version` of the downloads (`.` and `-` alike); the lag is the time
+  from the release to the hour with the most downloads of that version in the following 14 days, reported once that
+  window is observed and the version had 10 downloads. `cran/*` is its own `source`. On dev it measures nothing (the
+  synthetic downloads match no release); it still has to be run on real data (stage).
+  The inputs:
   - `package_name` and `package_version` in `/data/clean/cran_mirror_package_downloads`;
   - `event_ts`, `release_tag`, `packages` and `repo_name` in `/data/clean/github_repo_updates`.
 - **Already decided:** `cran/*` repositories are CRAN's own publication mirror. They are pushed after a version is
   accepted, so they are not upstream releases and must be kept apart (`poller/README.md`; on dev, 11 of 136
   `ReleaseEvent`s were from `cran/*`).
-- **To decide:**
-  - add a source column (a clean-schema change in the Flink job and its `.avsc`) or keep using the `repo_name`
-    prefix;
-  - how a tag matches a CRAN version (e.g. `v1.2.3` vs `1.2.3`).
+- **Decided in the job:** the source is the `repo_name` prefix, with no change to the clean schema; a tag matches a
+  version by the number at its end, with `.` and `-` alike (`v1.2.3` is `1.2.3`, `1.2-3` is `1.2.3`).
+- **To decide:** the horizon (14 days) and the minimum downloads (10) once there is real history, and whether a
+  version CRAN accepted after the horizon should be measured too.
 - **History:** GitHub returns at most 90 days and 300 events per timeline, and only on the poller's first poll. Prod
   kept 30 days from its first sweep.
 - **Done when:** a `batch_*` table gives the lag per package and version, and the method is written down for the
