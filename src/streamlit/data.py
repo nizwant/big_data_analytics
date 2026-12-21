@@ -557,16 +557,21 @@ class CassandraSource(Source):
         days = df.loc[df["source"] == source, "day"]
         return None if days.empty else days.min()
 
-    def top_packages(self, window_days):
-        return self._cached(("top", window_days), lambda: self._top_packages(window_days))
-
-    def _top_packages(self, window_days):
+    def _top_snapshot(self):
         # One snapshot (partition) per day; the newest is the current ranking of every package.
         snapshots = self._df("SELECT DISTINCT as_of FROM batch_top_packages")
         if snapshots is None or snapshots.empty:
             return None
         as_of = max(snapshots["as_of"])
         df = self._df("SELECT * FROM batch_top_packages WHERE as_of = %s", (as_of,))
+        df.attrs["as_of"] = as_of
+        return df
+
+    def top_packages(self, window_days):
+        df = self._cached("top_snapshot", self._top_snapshot)  # read once for every window
+        if df is None:
+            return None
+        as_of = df.attrs["as_of"]
         rank = f"rank_{window_days}d"
         top = (df[df[rank].notna()]
                .rename(columns={f"downloads_{window_days}d": "downloads", f"unique_ips_{window_days}d": "unique_ips", rank: "rank"})
