@@ -12,6 +12,8 @@ RUN apt-get update \
 # JAVA_HOME is required to build pemja, a dependency of apache-flink.
 ENV JAVA_HOME=/opt/java/openjdk
 RUN pip install --no-cache-dir apache-flink==1.20.3
+# The speed layer jobs (rt_*.py) write to Cassandra from the TaskManagers.
+RUN pip install --no-cache-dir cassandra-driver==3.29.2
 
 # Kafka source, Avro with the schema registry, and Parquet format for the Table API.
 RUN curl -fsSL -o /opt/flink/lib/flink-sql-connector-kafka-3.4.0-1.20.jar \
@@ -30,5 +32,6 @@ RUN find /opt/hadoop -name 'slf4j-reload4j*' -o -name 'reload4j*' | xargs rm -f
 ENV HADOOP_CLASSPATH=/opt/hadoop/share/hadoop/common/*:/opt/hadoop/share/hadoop/common/lib/*:/opt/hadoop/share/hadoop/hdfs/*:/opt/hadoop/share/hadoop/hdfs/lib/*:/opt/hadoop/share/hadoop/mapreduce/*
 
 COPY cran_logs_ingest.py cran_package_downloads.py github_events_ingest.py kafka_options.py submit.py /opt/jobs/
+COPY rt_common.py rt_sink.py rt_mirror_minute.py rt_top_packages.py rt_surge.py rt_releases.py /opt/jobs/
 
 USER flink

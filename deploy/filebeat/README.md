@@ -104,8 +104,9 @@ Tested with the Filebeat 8.19.0 image against the dev Kafka (one node), with tes
 - Flink accepted all of these lines (they reached `cran_mirror_logs_clean`);
 - `KAFKA_HOSTS` with one and with several brokers is parsed (`filebeat test output` tries each).
 
-**Not yet tested:** against the real mirror (its log format, path, permissions and network path to the VM), and
-against the 3-node cluster with a broker down.
+Since 2026-12-06 it runs against the real mirror, whose lines arrive in the expected format.
+
+**Not yet tested:** against the 3-node cluster with a broker down.
 
 ## Roll back
 

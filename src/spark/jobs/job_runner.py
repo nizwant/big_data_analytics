@@ -24,7 +24,15 @@ import time
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-JOBS = ("compact_hdfs", "package_daily_downloads", "geo_daily_downloads")
+JOBS = (
+    "compact_hdfs",
+    "package_daily_downloads",
+    "geo_daily_downloads",
+    "package_aggregates",
+    "mirror_aggregates",
+    "data_quality",
+    "release_lag",
+)
 PORT = 8077
 MASTER_JSON = "http://spark-master:8080/json/"
 LOG_DIR = "/tmp/job-runs"

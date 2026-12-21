@@ -316,6 +316,60 @@ services:
       schema-registry:
         condition: service_healthy
 
+  # Speed layer (src/pyflink/rt_*.py, --profile speed): one slot per job, output in the rt_* tables
+  # (deploy/cassandra_init.sh). The TaskManagers need the image with cassandra-driver, and off-heap memory to catch
+  # up after a restart (FLINK_TM_OFFHEAP_SIZE=384m and FLINK_TM_PROCESS_SIZE raised to match). To run them on replayed
+  # data (deploy/replay_to_kafka.sh): KAFKA_TOPIC_PREFIX=replay_ CASSANDRA_KEYSPACE=cran_analytics_replay RT_STARTUP=earliest
+  flink-rt-mirror-minute-job:
+    <<: *flink
+    profiles: [speed]
+    command: ["python3", "/opt/jobs/submit.py", "-m", "jobmanager:8081", "-p", "1", "-py", "/opt/jobs/rt_mirror_minute.py"]
+    environment: &rt-env
+      <<: *flink-env
+      KAFKA_TOPIC_PREFIX: ${KAFKA_TOPIC_PREFIX:-}
+      CASSANDRA_KEYSPACE: ${CASSANDRA_KEYSPACE:-cran_analytics}
+      RT_STARTUP: ${RT_STARTUP:-}
+    volumes:
+      - ./schemas:/opt/schemas:ro
+    depends_on: &rt-depends
+      jobmanager:
+        condition: service_healthy
+      taskmanager:
+        condition: service_started
+      kafka:
+        condition: service_healthy
+      schema-registry:
+        condition: service_healthy
+      cassandra:
+        condition: service_healthy
+
+  flink-rt-top-packages-job:
+    <<: *flink
+    profiles: [speed]
+    command: ["python3", "/opt/jobs/submit.py", "-m", "jobmanager:8081", "-p", "1", "-py", "/opt/jobs/rt_top_packages.py"]
+    environment: *rt-env
+    volumes:
+      - ./schemas:/opt/schemas:ro
+    depends_on: *rt-depends
+
+  flink-rt-surge-job:
+    <<: *flink
+    profiles: [speed]
+    command: ["python3", "/opt/jobs/submit.py", "-m", "jobmanager:8081", "-p", "1", "-py", "/opt/jobs/rt_surge.py"]
+    environment: *rt-env
+    volumes:
+      - ./schemas:/opt/schemas:ro
+    depends_on: *rt-depends
+
+  flink-rt-releases-job:
+    <<: *flink
+    profiles: [speed]
+    command: ["python3", "/opt/jobs/submit.py", "-m", "jobmanager:8081", "-p", "1", "-py", "/opt/jobs/rt_releases.py"]
+    environment: *rt-env
+    volumes:
+      - ./schemas:/opt/schemas:ro
+    depends_on: *rt-depends
+
   # Spark standalone cluster (batch layer). The workers run the executors. The drivers run
   # in the job containers (spark-submit in client mode: standalone Spark has no cluster
   # deploy mode for Python). The master UI also proxies the worker and application UIs.
@@ -388,7 +442,7 @@ services:
       start_period: 30s
 
   # Batch jobs (profile spark-jobs): each container runs one spark-submit, i.e. the driver,
-  # and exits when the job is done. Run by hand for now:
+  # and exits when the job is done. The Airflow DAG spark_batch runs them daily through spark-runner; by hand:
   #   docker compose --profile spark-jobs run --rm spark-package-daily-downloads
   spark-package-daily-downloads:
     <<: *spark
@@ -411,6 +465,11 @@ services:
   spark-runner:
     <<: *spark
     command: ["python3", "/opt/jobs/job_runner.py"]
+    environment:
+      <<: *spark-env
+      # Read by release_lag.py in the daily run; a young stack (under two weeks of data) needs a shorter window.
+      LAG_HORIZON_DAYS: ${LAG_HORIZON_DAYS:-14}
+      LAG_MIN_DOWNLOADS: ${LAG_MIN_DOWNLOADS:-10}
     depends_on:
       spark-worker1:
         condition: service_healthy
@@ -435,6 +494,76 @@ services:
     profiles: [spark-jobs]
     restart: "no"
     command: ["/opt/spark/bin/spark-submit", "/opt/jobs/geo_daily_downloads.py"]
+    depends_on:
+      spark-worker1:
+        condition: service_healthy
+      namenode:
+        condition: service_healthy
+      datanode1:
+        condition: service_healthy
+      cassandra:
+        condition: service_healthy
+
+  # Package rankings (1, 7, 30 and 90 days) and downloads per version (src/spark/jobs/package_aggregates.py). Pin the
+  # ranking day with -e AS_OF=YYYY-MM-DD:
+  #   docker compose --profile spark-jobs run --rm spark-package-aggregates
+  spark-package-aggregates:
+    <<: *spark
+    profiles: [spark-jobs]
+    restart: "no"
+    command: ["/opt/spark/bin/spark-submit", "/opt/jobs/package_aggregates.py"]
+    depends_on:
+      spark-worker1:
+        condition: service_healthy
+      namenode:
+        condition: service_healthy
+      datanode1:
+        condition: service_healthy
+      cassandra:
+        condition: service_healthy
+
+  # Requests per day by status and type, and per hour (src/spark/jobs/mirror_aggregates.py):
+  #   docker compose --profile spark-jobs run --rm spark-mirror-aggregates
+  spark-mirror-aggregates:
+    <<: *spark
+    profiles: [spark-jobs]
+    restart: "no"
+    command: ["/opt/spark/bin/spark-submit", "/opt/jobs/mirror_aggregates.py"]
+    depends_on:
+      spark-worker1:
+        condition: service_healthy
+      namenode:
+        condition: service_healthy
+      datanode1:
+        condition: service_healthy
+      cassandra:
+        condition: service_healthy
+
+  # Rejected records per day and reason (src/spark/jobs/data_quality.py):
+  #   docker compose --profile spark-jobs run --rm spark-data-quality
+  spark-data-quality:
+    <<: *spark
+    profiles: [spark-jobs]
+    restart: "no"
+    command: ["/opt/spark/bin/spark-submit", "/opt/jobs/data_quality.py"]
+    depends_on:
+      spark-worker1:
+        condition: service_healthy
+      namenode:
+        condition: service_healthy
+      datanode1:
+        condition: service_healthy
+      cassandra:
+        condition: service_healthy
+
+  # Release-to-download lag per package release (src/spark/jobs/release_lag.py). Settings: -e LAG_HORIZON_DAYS=14,
+  # -e LAG_MIN_DOWNLOADS=10:
+  #   docker compose --profile spark-jobs run --rm spark-release-lag
+  spark-release-lag:
+    <<: *spark
+    profiles: [spark-jobs]
+    restart: "no"
+    command: ["/opt/spark/bin/spark-submit", "/opt/jobs/release_lag.py"]
     depends_on:
       spark-worker1:
         condition: service_healthy
@@ -761,6 +890,36 @@ services:
   # for Kafka, Registry, HDFS, Flink, Spark, Cassandra, Airflow and MLflow; /health/data checks that
   # the topics still grow. Read-only, no volume and no secrets; see src/healthcheck/health.py.
   # Not started in tests of single services: it reports every service that is down.
+  # Streamlit dashboard, UI at <host>:8501. Reads only Cassandra (keyspace cran_analytics); a page
+  # element whose table does not exist yet says which task fills it. src/streamlit/README.md
+  dashboard:
+    build: ./src/streamlit
+    image: bigdata/dashboard
+    restart: unless-stopped
+    ports:
+      - "${BIND_ADDRESS:-127.0.0.1}:8501:8501"
+    depends_on:
+      cassandra:
+        condition: service_healthy
+    environment:
+      CASSANDRA_HOSTS: cassandra
+      CASSANDRA_KEYSPACE: cran_analytics
+      # Fallback when Cassandra is unreachable, and DASHBOARD_SOURCE=sample for a demo on sample data.
+      SAMPLE_LOG: /data/cran_logs_1h.txt
+      DASHBOARD_SOURCE: ${DASHBOARD_SOURCE:-}
+      # Pins the dashboard's clock (ISO, UTC), to view replayed data (deploy/replay_to_kafka.sh) as if it were live.
+      DASHBOARD_NOW: ${DASHBOARD_NOW:-}
+      # Path prefix behind the k8s ingress (https://bigcran.mi2.ai/<prefix>); empty serves at the root.
+      STREAMLIT_SERVER_BASE_URL_PATH: ${DASHBOARD_BASE_PATH:-}
+    volumes:
+      - ./example_data:/data:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os, urllib.request; p = os.environ.get('STREAMLIT_SERVER_BASE_URL_PATH', ''); urllib.request.urlopen('http://localhost:8501/' + (p + '/' if p else '') + '_stcore/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
   health:
     build: ./src/healthcheck
     image: bigdata/health
@@ -775,6 +934,8 @@ services:
       HEALTH_EXPECT_SPARK_WORKERS: ${HEALTH_EXPECT_SPARK_WORKERS:-1}
       HEALTH_EXPECT_FLINK_JOBS: ${HEALTH_EXPECT_FLINK_JOBS:-3}
       HEALTH_EXPECT_TASKMANAGERS: ${HEALTH_EXPECT_TASKMANAGERS:-1}
+      # The dashboard answers only under its path prefix, when one is set.
+      HEALTH_DASHBOARD_URL: http://dashboard:8501/${DASHBOARD_BASE_PATH:-}
       # Checks of services or topics that are not running here, e.g. before start_github.sh:
       # HEALTH_SKIP=topic-github_repo_updates,topic-github_repo_updates_clean
       HEALTH_SKIP: ${HEALTH_SKIP:-}
