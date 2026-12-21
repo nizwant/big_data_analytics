@@ -442,7 +442,7 @@ services:
       start_period: 30s
 
   # Batch jobs (profile spark-jobs): each container runs one spark-submit, i.e. the driver,
-  # and exits when the job is done. Run by hand for now:
+  # and exits when the job is done. The Airflow DAG spark_batch runs them daily through spark-runner; by hand:
   #   docker compose --profile spark-jobs run --rm spark-package-daily-downloads
   spark-package-daily-downloads:
     <<: *spark
