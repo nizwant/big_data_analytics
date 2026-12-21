@@ -158,6 +158,7 @@
     use/.style={draw=streamc,fill=streamc!7,rounded corners=5pt,line width=1.1pt,align=center,font=\small},
     flow/.style={-{Latex[length=2.4mm]},line width=1.5pt,color=navy},
     uflow/.style={-{Latex[length=2.4mm]},line width=1.2pt,color=streamc},
+    gflow/.style={-{Latex[length=2.4mm]},line width=1.2pt,color=okc},
     note/.style={font=\scriptsize\itshape,color=greyc,align=center}]
     \node[rawt] (raw) at (0,0) {cran\_mirror\_logs};
     \node[job] (j1) at (3.9,0) {Flink\\parse + validate};
@@ -169,71 +170,17 @@
     \node[job] (j3) at (3.9,-3.9) {Flink\\validate + dedupe};
     \node[cleant] (ghc) at (7.8,-3.9) {github\_repo\_updates\_clean};
     \draw[flow] (ghr) -- (j3); \draw[flow] (j3) -- (ghc);
-    \node[use,minimum width=4.2cm,minimum height=1.15cm] (u1) at (7.8,-1.95) {minute counts\\{\scriptsize\ttfamily rt\_mirror\_minute}};
-    \node[use,minimum width=5.4cm,minimum height=1.15cm] (u2) at (14.4,-1.95) {top packages, surge alerts\\{\scriptsize\ttfamily rt\_top\_packages, rt\_surge}};
-    \node[use,minimum width=5.4cm,minimum height=1.15cm] (u3) at (14.4,-3.9) {release pulse: temporal join\\{\scriptsize\ttfamily rt\_releases}};
-    \draw[uflow] (clean) -- (u1);
+    \node[use,minimum width=4.6cm,minimum height=1.15cm] (u1) at (7.8,-1.95) {\textbf{Flink} minute counts\\{\scriptsize\ttfamily rt\_mirror\_minute}};
+    \node[use,minimum width=6.0cm,minimum height=1.15cm] (u2) at (14.4,-1.95) {\textbf{Flink} top packages, surge alerts\\{\scriptsize\ttfamily rt\_top\_packages, rt\_surge}};
+    \node[use,minimum width=6.0cm,minimum height=1.15cm] (u3) at (14.4,-3.9) {\textbf{Flink} release pulse (temporal join)\\{\scriptsize\ttfamily rt\_releases}};
+    \draw[gflow] (clean) -- (u1);
     \draw[uflow] (dl.south) -- (dl.south |- u2.north);
-    \draw[uflow] (ghc) -- (u3);
+    \draw[gflow] (ghc) -- (u3);
     \draw[uflow] (dl.south east) to[out=-60,in=0] (u3.east);
-    \node[note] at (7.8,-5.2) {every topic is also kept in HDFS for the 7 Spark jobs};
   \end{tikzpicture}}
 
-  {\footnotesize \textcolor{greyc}{The consumers that were planned in Milestone 2 now run (blue).}}
-\end{frame}
-
-\begin{frame}{Every night at 02:00}
-  \centering\vspace{0.6cm}
-  \resizebox{\textwidth}{!}{%
-  \begin{tikzpicture}[node distance=0.3cm,
-    j/.style={draw=batchc,fill=batchc!10,rounded corners=4pt,line width=1pt,minimum height=1.2cm,text width=1.9cm,align=center,font=\small},
-    t/.style={draw=navy,fill=white,rounded corners=4pt,line width=1pt,minimum height=1.2cm,align=center,font=\small\bfseries},
-    flow/.style={-{Latex[length=2mm]},line width=1.3pt,color=greyc}]
-    \node[t] (a) {Airflow};
-    \node[j,right=of a,fill=badc!8,draw=badc] (c) {compact\\HDFS};
-    \node[j,right=of c] (p) {package\\downloads};
-    \node[j,right=of p] (g) {GeoIP\\views};
-    \node[j,right=of g] (pa) {package\\aggregates};
-    \node[j,right=of pa] (m) {mirror\\aggregates};
-    \node[j,right=of m] (q) {data\\quality};
-    \node[j,right=of q] (r) {release\\lag};
-    \node[t,right=of r] (cs) {Cassandra};
-    \foreach \x/\y in {a/c,c/p,p/g,g/pa,pa/m,m/q,q/r,r/cs} \draw[flow] (\x) -- (\y);
-  \end{tikzpicture}}
-
-  \vspace{1.0cm}
-  {\large One after the other: never read a partition while it is being swapped}
-\end{frame}
-
-% ===========================================================================
-\section{3 \ Dashboard}
-% ===========================================================================
-\begin{frame}{Overview: what is downloaded}
-  \shot{m3_dash_overview.png}
-\end{frame}
-
-\begin{frame}{Real-time demand: refreshed every 10 s}
-  \shot{m3_dash_realtime.png}
-\end{frame}
-
-\begin{frame}{Lambda in one chart}
-  \vspace{0.4cm}
-  \shot{m3_dash_lambda.png}
-
-  \vspace{0.5cm}
-  \centering{\large Complete days from the \textcolor{streamc}{\textbf{batch view}}, today from the \textcolor{batchc}{\textbf{speed layer}}}
-\end{frame}
-
-\begin{frame}{Geography: cloud or consumer networks?}
-  \shot{m3_dash_geography.png}
-\end{frame}
-
-\begin{frame}{Mirror health}
-  \shot{m3_dash_health.png}
-\end{frame}
-
-\begin{frame}{Version adoption: release to download peak}
-  \shot{m3_dash_adoption.png}
+  {\footnotesize \textcolor{greyc}{Blue: the speed jobs planned in Milestone 2, now running. They read Kafka and write Cassandra.\\
+Every topic is also archived to HDFS for the Spark jobs.}}
 \end{frame}
 
 \begin{frame}{Open from anywhere, behind a login}
@@ -247,15 +194,14 @@
 \end{frame}
 
 % ===========================================================================
-\section{4 \ What the real data told us}
+\section{3 \ What the data shows}
 % ===========================================================================
-\begin{frame}{The Polish mirror serves the world}
-  \centering\vspace{0.4cm}
-  \bignum{4.4cm}{navy}{1.0\,M}\bignum{4.4cm}{streamc}{213}\bignum{4.4cm}{batchc}{1.6\%}\\[0.2ex]
-  {\large\makebox[4.4cm]{downloads in 2 weeks}\makebox[4.4cm]{countries}\makebox[4.4cm]{from Poland}}
+\begin{frame}{Overview: 1\,M downloads, 1.5\,TB in two weeks}
+  \shot{m3_dash_overview.png}
+\end{frame}
 
-  \vspace{1.0cm}
-  {\large 3.8\,M requests, 1.5\,TB served, no server errors}
+\begin{frame}{Geography: 213 countries, only 1.6\% from Poland}
+  \shot{m3_dash_geography.png}
 \end{frame}
 
 \begin{frame}{Load comes from a few machines}
@@ -267,6 +213,29 @@
   {\large Crawlers and CI, not popular packages: the case for heavy-client detection}
 \end{frame}
 
+\begin{frame}{Mirror health: no server errors in 3.8\,M requests}
+  \shot{m3_dash_health.png}
+\end{frame}
+
+\begin{frame}{Version adoption: downloads peak 5 days after a release}
+  \shot{m3_dash_adoption.png}
+\end{frame}
+
+% ===========================================================================
+\section{4 \ Analytical module}
+% ===========================================================================
+\begin{frame}{Real-time demand: refreshed every 10 s}
+  \shot{m3_dash_realtime.png}
+\end{frame}
+
+\begin{frame}{Lambda in one chart}
+  \vspace{0.4cm}
+  \shot{m3_dash_lambda.png}
+
+  \vspace{0.5cm}
+  \centering{\large Complete days from the \textcolor{streamc}{\textbf{batch view}}, today from the \textcolor{batchc}{\textbf{speed layer}}}
+\end{frame}
+
 \begin{frame}{GitHub tells us late}
   \centering\vspace{0.4cm}
   \bignum{3.6cm}{streamc}{1\,h}\bignum{3.6cm}{batchc}{4.2\,h}\bignum{3.6cm}{badc}{15\,h}\\[0.2ex]
@@ -274,17 +243,6 @@
 
   \vspace{1.0cm}
   {\large From a release on GitHub to our poller}
-\end{frame}
-
-% ===========================================================================
-\section{5 \ Analytical module}
-% ===========================================================================
-\begin{frame}{Four live views}
-  \centering\vspace{0.2cm}
-  \card{5.4cm}{streamc}{Minute counts}{requests, errors, unique IPs}\hspace{0.2cm}
-  \card{5.4cm}{streamc}{Top packages}{last 15 and 60 minutes}\\[0.3cm]
-  \card{5.4cm}{badc}{Surge alerts}{$\geq$20 IPs and 3$\times$ the 24\,h mean}\hspace{0.2cm}
-  \card{5.4cm}{batchc}{Release pulse}{downloads in a release's first week}
 \end{frame}
 
 \begin{frame}{Joining downloads with late releases}
@@ -324,38 +282,25 @@
 \end{frame}
 
 % ===========================================================================
-\section{6 \ Tests}
+\section{5 \ Tests}
 % ===========================================================================
-\begin{frame}{281 unit tests, all pass}
-  \begin{columns}[c]
-    \begin{column}{0.4\textwidth}
-      \centering\bignum{4cm}{okc}{281}
-    \end{column}
-    \begin{column}{0.58\textwidth}
-      \begin{itemize}
-        \item 122 poller, 103 Spark jobs
-        \item 25 health, 22 dashboard, 9 Flink guard
-        \item Scripted: compaction killed mid-run, Flink restarts
-      \end{itemize}
-    \end{column}
-  \end{columns}
-\end{frame}
+\begin{frame}{281 tests pass, three known gaps}
+  \centering
+  \card{5.4cm}{okc}{281 / 281}{unit tests pass}\hspace{0.2cm}
+  \card{5.4cm}{badc}{2.9\% of releases}{too late for the live view}\\[0.15cm]
+  \card{5.4cm}{okc}{Compaction}{survives being killed mid-run}\hspace{0.2cm}
+  \card{5.4cm}{badc}{After a restart}{up to 60\,s counted twice}\\[0.15cm]
+  \card{5.4cm}{okc}{Job guard}{never two copies of a Flink job}\hspace{0.2cm}
+  \card{5.4cm}{badc}{Latency}{not measured yet}
 
-\begin{frame}{What we know is not perfect}
-  \begin{itemize}
-    \item 2.9\% of releases arrive too late for the live view
-    \item After a restart, live counts repeat up to 60\,s of records
-    \item Speed-layer latency is not measured yet
-  \end{itemize}
-
-  \vspace{0.6cm}
-  {\large\color{greyc} The batch layer is exact in each case}
+  \vspace{0.3cm}
+  {\large\color{greyc} The nightly batch layer is exact in each case}
 \end{frame}
 
 % ===========================================================================
-\section{7 \ Next steps}
+\section{6 \ Next steps}
 % ===========================================================================
-\begin{frame}{Models need four weeks of real data}
+\begin{frame}{Real data for the models from 3 January}
   \begin{columns}[c]
     \begin{column}{0.4\textwidth}
       \centering\bignum{4cm}{batchc}{3 Jan}\\[0.3ex]{\large 28 days of history}
@@ -364,18 +309,11 @@
       \begin{itemize}
         \item Heavy clients: PoC ready, with controls
         \item Load forecast, 7 days ahead
-        \item Live scoring in Flink
+        \item Speed layer and dashboard on prod
+        \item Latency and failure tests
       \end{itemize}
     \end{column}
   \end{columns}
-\end{frame}
-
-\begin{frame}{Then}
-  \begin{itemize}
-    \item Speed layer and dashboard on prod
-    \item Latency and failure tests
-    \item Release lag on a longer horizon
-  \end{itemize}
 \end{frame}
 
 \begin{frame}[plain]
