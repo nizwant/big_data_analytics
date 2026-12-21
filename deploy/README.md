@@ -138,8 +138,7 @@ The VMs are reachable only inside the lab network. The ingress of the Akira clus
 | `https://bigcran.mi2.ai/stage/dashboard` | `http://10.0.10.111:8501/stage/dashboard` | yes |
 
 What follows `/main/health` is appended to `/health`, so `/main/health/data` and `/main/health?strict=1` work. Uptime
-Kuma monitors that use the public addresses must use these; the earlier `/main` and `/stage` are gone. `/main/dashboard`
-needs the dashboard running on prod.
+Kuma monitors that use the public addresses must use these; the earlier `/main` and `/stage` are gone.
 
 The dashboard login is basic auth at the ingress (user and password hash in `kustomization/dashboard_auth.yaml` of
 that repository; a new password: `openssl passwd -apr1`), and `http://` is redirected to `https://`. On the VM's own
@@ -268,18 +267,22 @@ docker compose --profile speed up -d --no-deps --no-recreate flink-rt-mirror-min
   flink-rt-top-packages-job flink-rt-surge-job flink-rt-releases-job
 ```
 
-On a VM, after pulling (done on stage 2026-12-21; `stage.env` has the memory, the expected job count and the
-release-lag settings and a 4 GB Cassandra heap, and `prod.env` has the same; a changed heap needs
-`up -d --no-deps cassandra`):
+On a VM, after pulling (done on stage and prod 2026-12-21; `stage.env` and `prod.env` have the memory, the expected
+job count, the release-lag settings and a 4 GB Cassandra heap):
 
 ```sh
+docker compose $E up -d --no-deps cassandra                                    # for the heap; wait until healthy
 deploy/cassandra_init.sh $E                                                    # the batch_* and rt_* tables
 docker compose $E build flink-cran-logs-job spark-runner dashboard health
 docker compose $E up -d --no-deps taskmanager taskmanager2                     # restarts every Flink job
-docker compose $E up -d --no-deps spark-runner dashboard health
+docker compose $E up -d --no-deps spark-runner dashboard health                # not while spark_batch is running
 docker compose $E up -d --no-deps --no-recreate flink-rt-mirror-minute-job \
   flink-rt-top-packages-job flink-rt-surge-job flink-rt-releases-job
+docker compose $E exec airflow airflow dags trigger spark_batch                # fills the batch_* tables now
 ```
+
+The run took about 15 minutes on prod. On the day of a first rollout "today so far" on the real-time page is too low:
+the minute job reads back only one hour when it starts. It is right from the next day.
 
 After a restart of the ingest jobs the live counts show a spike: up to 60 s of records are written to Kafka again and
 counted twice. It leaves the 60-minute chart within the hour; the rows stay in Cassandra until their TTL. The batch
