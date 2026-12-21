@@ -7,11 +7,15 @@ does not exist yet shows which task fills it instead of a number.
 
 | Page | Question | Tables |
 |---|---|---|
-| Overview | How busy is the mirror, what is downloaded? | `batch_package_daily_downloads`, `batch_top_packages` |
+| Overview | How busy is the mirror, what is downloaded? Complete days only | `batch_daily_downloads`, `batch_top_packages`, `batch_package_daily_downloads` (one package at a time) |
 | Real-time demand | What is happening right now? (refresh 10 s) | `rt_mirror_minute`, `rt_top_packages`, `rt_surge_alerts`, `rt_release_pulse`, `rt_github_releases`, `rt_heavy_share_minute` |
 | Geography & networks | Where from; cloud or consumer networks? | `batch_location_daily_downloads`, `batch_network_daily_downloads` |
 | Mirror health | Errors, load forecast, heavy clients, data quality | `batch_mirror_daily_requests`, `batch_mirror_hourly`, `batch_load_forecast`, `batch_heavy_clients_daily`, `batch_data_quality`, `batch_model_runs` |
 | Version adoption | How fast is a release picked up? | `batch_release_lag`, `batch_package_version_daily`, `batch_package_daily_downloads` |
+
+To stay responsive the pages send the browser a summary, not every row: the map draws one bubble per 2° square
+(all downloads kept), the package selectors list the 1,000 most downloaded (any other name can be typed), and the
+concentration curve is drawn at about 300 ranks.
 
 Tables that exist (`deploy/cassandra_init.sh`): nine `batch_*` tables filled daily by Spark and five `rt_*` tables
 filled by the Flink speed layer. Still missing, with their elements showing which task fills them:

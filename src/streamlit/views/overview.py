@@ -14,25 +14,30 @@ t.header("Overview", "How busy is the mirror, and what do people download?")
 if src.is_demo:
     t.demo_badge("daily history synthesised from the sample hour's package mix and platform split.")
 
-pkg = src.package_daily(start, end)
-if pkg is None or pkg.empty:
+totals = src.daily_totals(start, end)
+if totals is None or totals.empty:
     t.empty_state("Daily downloads", "batch_package_daily_downloads", "run of the Spark job package_daily_downloads")
     st.stop()
+totals = data.complete_days(totals)
+if totals.empty:
+    st.info("No complete day yet: the figures appear after the first daily run that follows a full day of data.",
+            icon=":material/hourglass_empty:")
+    st.stop()
 
-daily = pkg.groupby("day")[["downloads", "unique_ips", "failed_requests", "source_downloads",
-                             "windows_downloads", "macos_downloads"]].sum().sort_index()
+daily = totals.set_index("day").sort_index()
 daily.index = pd.to_datetime(daily.index)
 last = daily.iloc[-1]
+last_day = f"{daily.index[-1]:%d %b}"
 prev7 = daily["downloads"].iloc[-8:-1].mean() if len(daily) > 7 else daily["downloads"].mean()
-active = int((pkg[pkg["day"] == pkg["day"].max()]["downloads"] > 0).sum())
 
 c1, c2, c3, c4 = st.columns(4)
-c1.metric("Downloads, last day", t.fmt_int(last["downloads"]),
+c1.metric(f"Downloads, {last_day}", t.fmt_int(last["downloads"]),
           f"{(last['downloads'] / prev7 - 1):+.1%} vs 7-day avg")
-c2.metric("Client IPs, last day", t.fmt_int(last["unique_ips"]))
-c3.metric("Active packages, last day", t.fmt_int(active))
-c4.metric("Failed requests, last day",
-          f"{t.fmt_int(last['failed_requests'])} ({last['failed_requests'] / max(last['downloads'], 1):.2%})")
+c2.metric(f"Client IPs, {last_day}", t.fmt_int(last["unique_ips"]))
+c3.metric(f"Active packages, {last_day}", t.fmt_int(last["active_packages"]))
+c4.metric(f"Failed requests, {last_day}", t.fmt_int(last["failed_requests"]),
+          f"{last['failed_requests'] / max(last['downloads'], 1):.2%} of downloads", delta_color="off", delta_arrow="off")
+st.caption("Figures and charts cover complete days (UTC); today is on the Real-time demand page.")
 
 left, right = st.columns([3, 2])
 with left:
@@ -56,9 +61,6 @@ with right:
     fig.update_yaxes(tickformat=".0%", range=[0, 1])
     t.chart(fig, 320)
 
-by_pkg = (pkg.groupby("package_name").agg(downloads=("downloads", "sum"), unique_ips=("unique_ips", "sum"))
-          .sort_values("downloads", ascending=False))
-
 WINDOWS = {1: "Last day", 7: "7 days", 30: "30 days", 90: "90 days"}
 t.section("Top packages", "Ranked by downloads over the last day, 7, 30 or 90 days (batch_top_packages).")
 window = st.radio("Period", list(WINDOWS), index=2, format_func=WINDOWS.get, horizontal=True,
@@ -68,7 +70,10 @@ if ranking is None or ranking.empty:
     # Until the Spark job package_aggregates has run: rank the sidebar period from the daily table.
     st.caption("`batch_top_packages` is not filled yet (Spark job `package_aggregates`): ranking the period "
                "selected in the sidebar from `batch_package_daily_downloads` instead.")
-    ranking = by_pkg.reset_index()
+    pkg = src.package_daily(start, end)
+    ranking = (pkg.groupby("package_name", as_index=False)
+               .agg(downloads=("downloads", "sum"), unique_ips=("unique_ips", "sum"))
+               .sort_values("downloads", ascending=False))
     ranking.insert(0, "rank", range(1, len(ranking) + 1))
 else:
     st.caption(f"The {WINDOWS[window].lower()} up to and including {ranking.attrs['as_of']}; "
@@ -98,13 +103,14 @@ with col_tbl:
 with col_conc:
     t.section("Concentration", "Cumulative share of downloads held by the top N packages.")
     cum = ranking["downloads"].cumsum() / ranking["downloads"].sum()
-    fig = go.Figure(go.Scatter(x=list(range(1, len(cum) + 1)), y=cum.values, mode="lines",
+    ranks = data.curve_ranks(len(cum))
+    fig = go.Figure(go.Scatter(x=ranks, y=cum.values[ranks - 1], mode="lines",
                                line=dict(color=t.BLUE, width=2),
                                hovertemplate="Top %{x} packages: %{y:.1%}<extra></extra>"))
-    for n in (10, 100):
+    for n, rise in ((10, 30), (100, 60)):  # labels above the curve, at two heights so they do not collide
         if n <= len(cum):
-            fig.add_annotation(x=math.log10(n), y=cum.iloc[n - 1], text=f"top {n}: {cum.iloc[n - 1]:.0%}",
-                               showarrow=True, arrowhead=0, ax=40, ay=20, font_color=t.INK_2)
+            fig.add_annotation(x=math.log10(n), y=cum.iloc[n - 1], text=f"top {n}: {cum.iloc[n - 1]:.1%}",
+                               showarrow=True, arrowhead=0, ax=0, ay=-rise, font_color=t.INK_2)
     fig.update_xaxes(type="log", title_text="Packages (log scale)")
     fig.update_yaxes(tickformat=".0%", range=[0, 1.02])
     fig.update_layout(hovermode="closest")
@@ -112,10 +118,19 @@ with col_conc:
 
 st.divider()
 t.section("Package drill-down")
-choice = st.selectbox("Package", by_pkg.index.tolist(), index=0, label_visibility="collapsed",
-                      placeholder="Search a package")
-one = pkg[pkg["package_name"] == choice].sort_values("day")
-one = one.assign(day=pd.to_datetime(one["day"]))
+names = src.top_packages(90)
+if names is None or names.empty:
+    names = ranking
+choice = st.selectbox("Package", names["package_name"].head(data.PACKAGE_CHOICES).tolist(), index=0,
+                      label_visibility="collapsed", placeholder="Search a package", accept_new_options=True)
+st.caption(f"The list holds the {data.PACKAGE_CHOICES:,} most downloaded packages; type the exact name of any other.")
+one = src.package_days(choice, start, end)
+if not one.empty:
+    one = data.complete_days(one)
+if one.empty:
+    st.info(f"No downloads of `{choice}` in the complete days of this period.", icon=":material/search_off:")
+    st.stop()
+one = one.assign(day=pd.to_datetime(one["day"])).sort_values("day")
 d1, d2, d3 = st.columns(3)
 d1.metric("Downloads in period", t.fmt_int(one["downloads"].sum()))
 d2.metric("Client IPs (daily sum)", t.fmt_int(one["unique_ips"].sum()))

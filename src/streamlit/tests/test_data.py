@@ -181,3 +181,50 @@ def test_cassandra_freshness_reads_a_few_rows():
     rows = [{"computed_at": datetime(2026, 12, 20, 2)}, {"computed_at": datetime(2026, 12, 21, 2)}]
     src = data.CassandraSource(FakeSession({"batch_package_daily_downloads": rows}))
     assert src.freshness() == datetime(2026, 12, 21, 2)
+
+
+def test_complete_days_leave_out_the_day_the_job_ran_on(monkeypatch):
+    import pandas as pd
+    monkeypatch.setenv("DASHBOARD_NOW", "2026-12-22T01:00:00Z")  # the next run has not happened yet
+    df = pd.DataFrame({"day": [date(2026, 12, 20), date(2026, 12, 21)], "downloads": [50000, 700],
+                       "computed_at": [pd.Timestamp("2026-12-21 02:09")] * 2})
+    assert list(data.complete_days(df)["day"]) == [date(2026, 12, 20)]
+
+
+def test_cassandra_daily_totals_fall_back_to_the_package_rows():
+    day = date(2026, 12, 6)
+    rows = [{"package_name": p, "day": day, "downloads": n, "unique_ips": 1, "failed_requests": 0}
+            for p, n in (("a", 2), ("b", 0))]
+    src = data.CassandraSource(FakeSession({"batch_package_daily_downloads": rows}))
+    totals = src.daily_totals(day, day)  # batch_daily_downloads does not exist yet
+    assert list(totals["downloads"]) == [2] and list(totals["active_packages"]) == [1]
+
+
+def test_github_backlog_day_is_left_out_only_if_it_was_a_backlog():
+    import pandas as pd
+    one, two = date(2026, 12, 6), date(2026, 12, 7)
+    dq = pd.DataFrame([(one, "github_repo_updates", "accepted", 30), (one, "github_repo_updates", "stale_timestamp", 70),
+                       (one, "cran_mirror_logs", "accepted", 10), (two, "github_repo_updates", "accepted", 40)],
+                      columns=["day", "source", "reason", "records"])
+    rest, dropped = data.drop_backlog_day(dq, one)
+    assert dropped == 70 and rest["records"].sum() == 50
+    ordinary, dropped = data.drop_backlog_day(dq[dq["reason"] == "accepted"], one)
+    assert dropped == 0 and len(ordinary) == 3
+
+
+def test_map_bubbles_merge_a_square_and_keep_every_download():
+    import pandas as pd
+    loc = pd.DataFrame([("Poland", "Warsaw", 52.2, 21.0, 30), ("Poland", "Warsaw", 52.2, 21.0, 30),
+                        ("Poland", "Pruszkow", 52.1, 20.8, 20), ("Chile", "Santiago", -33.4, -70.6, 5),
+                        ("Unknown", "", None, None, 7)],
+                       columns=["country_name", "city", "latitude", "longitude", "downloads"])
+    bubbles = data.map_bubbles(loc)
+    assert list(bubbles["label"]) == ["Warsaw, Poland and 1 nearby", "Santiago, Chile"]
+    assert list(bubbles["downloads"]) == [80, 5]  # the place without coordinates was never on the map
+    assert bubbles["latitude"].iloc[0] == pytest.approx(52.175, abs=0.01)  # weighted towards the busier city
+
+
+def test_curve_ranks_keep_the_ends_and_the_labelled_points():
+    ranks = data.curve_ranks(31351)
+    assert len(ranks) <= 303 and {1, 2, 10, 100, 31351} <= set(ranks)
+    assert list(data.curve_ranks(5)) == [1, 2, 3, 4, 5]

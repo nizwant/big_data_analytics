@@ -155,6 +155,11 @@ with a:
     elif dq.empty:
         st.info("No records counted in this period.", icon=":material/hourglass_empty:")
     else:
+        first_day = src.first_day("github_repo_updates")
+        dq, backlog = data.drop_backlog_day(dq, first_day)
+        if backlog:
+            st.caption(f"GitHub's first day, {first_day:%d %b %Y}, is left out: the poller read months of history "
+                       f"and {backlog:,} old events were dropped on purpose.")
         is_ok = dq["reason"] == "accepted"
         ok, bad = dq[is_ok], dq[~is_ok]
         for source in sorted(dq["source"].unique()):

@@ -21,6 +21,9 @@ def complete_days(_src, today):
     hours = _src.mirror_hourly(today - timedelta(days=13), today - timedelta(days=1))
     if hours is None or hours.empty:
         return None
+    hours = data.complete_days(hours)
+    if hours.empty:
+        return None
     return hours.assign(day=hours["hour"].dt.date).groupby("day", as_index=False)["downloads"].sum()
 
 
@@ -82,7 +85,8 @@ def live():
 
     left, right = st.columns([3, 2])
     with left:
-        t.section("Last 60 minutes", "Requests and package downloads per minute.")
+        t.section("Last 60 minutes", "Requests and package downloads per minute. After a restart of the ingest jobs "
+                                     "some records can count twice here; the batch views are exact.")
         if not mins.empty:
             last_hour(mins)
     with right:

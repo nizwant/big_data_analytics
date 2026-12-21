@@ -32,6 +32,7 @@ The first three batch tables, whose definitions the other ones follow:
 | Table | Key | Columns | Filled by | Refresh |
 | --- | --- | --- | --- | --- |
 | `batch_package_daily_downloads` | (package\_name), day DESC | downloads, failed\_requests, unique\_ips, source\_downloads, windows\_downloads, macos\_downloads, computed\_at | Spark `package_daily_downloads` | Daily (DAG `spark_batch`) |
+| `batch_daily_downloads` | (day) | downloads, failed\_requests, unique\_ips (distinct over all packages), source\_downloads, windows\_downloads, macos\_downloads, active\_packages, computed\_at | Spark `package_daily_downloads` | Daily (DAG `spark_batch`) |
 | `batch_location_daily_downloads` | (day), country\_iso, region, city | country\_name, latitude, longitude, downloads, unique\_ips, failed\_requests, geoip\_db, computed\_at | Spark `geo_daily_downloads` | Daily. Truncated and rewritten on every run |
 | `batch_network_daily_downloads` | (day), asn | as\_org, downloads, unique\_ips, failed\_requests, geoip\_db, computed\_at | Spark `geo_daily_downloads` | Daily. Truncated and rewritten on every run |
 
@@ -117,9 +118,9 @@ The landing page: “How busy is the mirror and what do people download?”
 
 | Element | Analytic | Source | Ready |
 | --- | --- | --- | --- |
-| KPI tiles | Downloads yesterday and change against the 7-day average; unique IPs; failed requests; active packages (at least 1 download) | `batch_package_daily_downloads` | Now |
-| Daily downloads line | Total per day over the range, with a 7-day rolling mean | `batch_package_daily_downloads` | Now |
-| Platform split | Source, Windows and macOS downloads per day, as a 100% stacked area | `batch_package_daily_downloads` | Now |
+| KPI tiles | Downloads on the last complete day and change against the 7-day average; unique IPs; failed requests; active packages (at least 1 download) | `batch_daily_downloads` | Now |
+| Daily downloads line | Total per complete day over the range, with a 7-day rolling mean | `batch_daily_downloads` | Now |
+| Platform split | Source, Windows and macOS downloads per complete day, as a 100% stacked area | `batch_daily_downloads` | Now |
 | Top-N packages table | Rank by downloads over the last day, 7, 30 or 90 days, with unique IPs, downloads per IP and a 30-day sparkline | `batch_top_packages` (falls back to `batch_package_daily_downloads`) | Now |
 | Package drill-down | One package: daily downloads, unique IPs, platform split, failed requests | `batch_package_daily_downloads` | Now |
 | Concentration | Share of downloads from the top 10 and top 100 packages (long-tail curve) of the chosen window | `batch_top_packages` | Now |

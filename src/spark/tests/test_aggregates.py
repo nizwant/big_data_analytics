@@ -20,6 +20,7 @@ import mirror_aggregates as mirror  # noqa: E402
 import package_aggregates as packages  # noqa: E402
 import release_lag as lag  # noqa: E402
 import data_quality as quality  # noqa: E402
+import package_daily_downloads as daily_job  # noqa: E402
 
 
 @pytest.fixture(scope="module")
@@ -232,3 +233,19 @@ def test_accepted_counts_by_day_of_the_time_column(spark, tmp_path):
     out = quality.accepted(spark, "cran_mirror_logs", path, "arrival_ts").collect()
     assert {(r["dt"], r["records"], r["reason"], r["source"]) for r in out} == {
         ("2026-12-20", 2, "accepted", "cran_mirror_logs"), ("2026-12-21", 1, "accepted", "cran_mirror_logs")}
+
+
+# --- package_daily_downloads: the totals per day ----------------------------------------------
+
+
+def test_daily_totals_count_a_client_once_across_packages(spark):
+    records = spark.createDataFrame([
+        ("1.1.1.1", "GET", "a", "source", "SUCCESS", "2026-12-07", "00"),
+        ("1.1.1.1", "GET", "b", "windows", "SUCCESS", "2026-12-07", "01"),
+        ("2.2.2.2", "GET", "a", "macos", "SUCCESS", "2026-12-07", "01"),
+        ("3.3.3.3", "GET", "c", "source", "FAILURE", "2026-12-07", "02"),
+    ], daily_job.SOURCE_SCHEMA)
+    (day,) = daily_job.daily_totals(records).collect()
+    assert (day["downloads"], day["failed_requests"], day["unique_ips"], day["active_packages"]) == (3, 1, 2, 2)
+    assert (day["source_downloads"], day["windows_downloads"], day["macos_downloads"]) == (1, 1, 1)
+    assert sum(r["downloads"] for r in daily_job.package_days(records).collect()) == 3

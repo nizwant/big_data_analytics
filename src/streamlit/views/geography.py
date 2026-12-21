@@ -45,14 +45,13 @@ c4.metric("From cloud / hosting networks", "–" if cloud_share is None else f"{
 
 left, right = st.columns([3, 2])
 with left:
-    t.section("Downloads by city", "Bubble area = downloads in the period.")
-    cities = (loc.dropna(subset=["latitude"]).groupby(["country_name", "city", "latitude", "longitude"])
-              ["downloads"].sum().reset_index())
+    t.section("Downloads by city", f"Bubble area = downloads in the period. Cities in the same {data.MAP_CELL_DEG}° "
+                                   "square of the map share a bubble.")
+    bubbles = data.map_bubbles(loc)
     fig = go.Figure(go.Scattergeo(
-        lon=cities["longitude"], lat=cities["latitude"], text=cities["city"] + ", " + cities["country_name"],
-        customdata=cities["downloads"],
-        marker=dict(size=cities["downloads"], sizemode="area",
-                    sizeref=2 * cities["downloads"].max() / 45 ** 2, sizemin=3,
+        lon=bubbles["longitude"], lat=bubbles["latitude"], text=bubbles["label"], customdata=bubbles["downloads"],
+        marker=dict(size=bubbles["downloads"], sizemode="area",
+                    sizeref=2 * bubbles["downloads"].max() / 45 ** 2, sizemin=3,
                     color=t.BLUE, opacity=0.7, line=dict(color="#ffffff", width=1)),
         hovertemplate="%{text}<br>%{customdata:,} downloads<extra></extra>"))
     fig.update_geos(projection_type="natural earth", showcountries=True, countrycolor="#d9d9d9",

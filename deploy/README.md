@@ -269,8 +269,8 @@ docker compose --profile speed up -d --no-deps --no-recreate flink-rt-mirror-min
 ```
 
 On a VM, after pulling (done on stage 2026-12-21; `stage.env` has the memory, the expected job count and the
-release-lag settings and a 4 GB Cassandra heap; `prod.env` still needs `HEALTH_EXPECT_FLINK_JOBS=7` and
-`CASSANDRA_MAX_HEAP`, and a changed heap needs `up -d --no-deps cassandra`):
+release-lag settings and a 4 GB Cassandra heap, and `prod.env` has the same; a changed heap needs
+`up -d --no-deps cassandra`):
 
 ```sh
 deploy/cassandra_init.sh $E                                                    # the batch_* and rt_* tables
@@ -283,7 +283,8 @@ docker compose $E up -d --no-deps --no-recreate flink-rt-mirror-minute-job \
 
 After a restart of the ingest jobs the live counts show a spike: up to 60 s of records are written to Kafka again and
 counted twice. It leaves the 60-minute chart within the hour; the rows stay in Cassandra until their TTL. The batch
-tables are computed from HDFS and are not affected.
+tables are computed from HDFS and are not affected. This is accepted: the clean records have no id, so removing
+repeats would also merge two identical requests of the same second.
 
 On start a job reads the Kafka topics from "now minus what it needs" (1 h for the minute and top tables, 7 days and 6 h
 for surges and releases), which rebuilds its state; the upserts make that repeat harmless.

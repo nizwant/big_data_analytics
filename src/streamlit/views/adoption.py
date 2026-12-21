@@ -40,8 +40,11 @@ with left:
     t.section("Version migration", "Share of a package's downloads per version, day by day after a release.")
     names = src.top_packages(90)
     if names is not None and not names.empty:
-        package = st.selectbox("Package", names["package_name"].tolist(), index=0, key="migration_package",
-                               label_visibility="collapsed", placeholder="Search a package")
+        package = st.selectbox("Package", names["package_name"].head(data.PACKAGE_CHOICES).tolist(), index=0,
+                               key="migration_package", label_visibility="collapsed",
+                               placeholder="Search a package", accept_new_options=True)
+        st.caption(f"The list holds the {data.PACKAGE_CHOICES:,} most downloaded packages; "
+                   "type the exact name of any other.")
     else:
         package = st.text_input("Package", value="ggplot2", key="migration_package", label_visibility="collapsed")
     versions = src.package_version_daily(package) if package else None
@@ -71,11 +74,13 @@ with right:
         if src.is_demo:
             t.demo_badge("measured in the real sample hour.")
         share = arch["downloads"] / arch["downloads"].sum()
-        fig = go.Figure(go.Bar(x=share, y=arch["kind"], orientation="h", marker_color=[t.BLUE, t.ORANGE],
-                               text=[f"{s:.0%}  ({n:,})" for s, n in zip(share, arch["downloads"])],
+        # The counts sit under the names: beside the bar they do not fit this column.
+        kinds = [f"{k}<br>{n:,}" for k, n in zip(arch["kind"], arch["downloads"])]
+        fig = go.Figure(go.Bar(x=share, y=kinds, orientation="h", marker_color=[t.BLUE, t.ORANGE],
+                               text=[f"{s:.1%}" for s in share],
                                textposition="outside", textfont_color=t.INK_2,
                                hovertemplate="%{y}: %{x:.1%}<extra></extra>"))
-        fig.update_xaxes(tickformat=".0%", range=[0, 1.35])
+        fig.update_xaxes(tickformat=".0%", range=[0, 1.3])
         fig.update_layout(hovermode="closest", bargap=0.4)
         t.chart(fig, 200, legend=False)
 
