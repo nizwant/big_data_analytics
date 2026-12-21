@@ -14,6 +14,7 @@ Two sources implement the same methods:
 from __future__ import annotations
 
 import os
+import time
 import re
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
@@ -38,6 +39,9 @@ CASSANDRA_ERROR: str | None = None
 
 # ASNs counted as cloud or hosting in the "cloud vs consumer" view.
 CLOUD_ASNS = {16509, 14618, 15169, 396982, 8075, 24940, 16276, 23033, 14061, 63949, 20473, 13335}
+
+
+BATCH_TTL_S = 600
 
 
 def now() -> datetime:
@@ -420,6 +424,17 @@ class CassandraSource(Source):
     def __init__(self, session):
         super().__init__(f"Cassandra · {KEYSPACE}", False)
         self.s = session
+        self._memo = {}
+
+    def _cached(self, key, load):
+        """Keeps the result of a large read for BATCH_TTL_S; the batch views change once a day."""
+        hit = self._memo.get(key)
+        if hit is None or time.monotonic() - hit[0] > BATCH_TTL_S:
+            value = load()
+            if value is None:  # table not created yet: ask again next time
+                return None
+            hit = self._memo[key] = (time.monotonic(), value)
+        return hit[1].copy()  # pages add columns to what they get
 
     def _df(self, cql: str, params=()) -> pd.DataFrame | None:
         from cassandra import InvalidRequest
@@ -445,8 +460,9 @@ class CassandraSource(Source):
         return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
 
     def freshness(self):
-        df = self._df("SELECT max(computed_at) AS t FROM batch_package_daily_downloads")
-        return None if df is None or df.empty else df["t"].iloc[0]
+        # Every run rewrites all rows, so a few of them tell when it was; max() over the table times out.
+        df = self._df("SELECT computed_at FROM batch_package_daily_downloads LIMIT 100")
+        return None if df is None or df.empty else df["computed_at"].max()
 
     def date_bounds(self):
         end = now().date()
@@ -454,8 +470,8 @@ class CassandraSource(Source):
 
     def package_daily(self, start, end):
         # Partitioned by package: a range over all packages is a scan, acceptable for a cached daily view.
-        return self._df("SELECT * FROM batch_package_daily_downloads WHERE day >= %s AND day <= %s ALLOW FILTERING",
-                        (start, end))
+        return self._cached(("package_daily", start, end), lambda: self._df(
+            "SELECT * FROM batch_package_daily_downloads WHERE day >= %s AND day <= %s ALLOW FILTERING", (start, end)))
 
     def top_packages(self, window_days):
         # One snapshot (partition) per day; the newest is the current ranking of every package.
@@ -482,10 +498,12 @@ class CassandraSource(Source):
         return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame(columns=["package_name", "day", "downloads"])
 
     def location_daily(self, start, end):
-        return self._per_day("batch_location_daily_downloads", start, end)
+        return self._cached(("location", start, end),
+                            lambda: self._per_day("batch_location_daily_downloads", start, end))
 
     def network_daily(self, start, end):
-        return self._per_day("batch_network_daily_downloads", start, end)
+        return self._cached(("network", start, end),
+                            lambda: self._per_day("batch_network_daily_downloads", start, end))
 
     # --- real time (rt_*, written by the speed layer): one partition per UTC day -------------
     def _recent(self, table, column, span: timedelta, newest_first=True):

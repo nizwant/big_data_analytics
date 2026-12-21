@@ -158,3 +158,26 @@ def test_cassandra_package_without_a_release_keeps_the_columns():
     src = data.CassandraSource(FakeSession({"batch_release_lag": []}))
     releases = src.package_releases("rlang")
     assert releases.empty and releases[releases["source"] == "cran"].empty
+
+
+def test_cassandra_large_reads_are_cached_and_returned_as_copies():
+    calls = []
+
+    class Counting(FakeSession):
+        def execute(self, cql, params=()):
+            calls.append(cql)
+            return super().execute(cql, params)
+
+    day = date(2026, 12, 6)
+    src = data.CassandraSource(Counting({"batch_network_daily_downloads": [{"asn": 1, "downloads": 2}]}))
+    first = src.network_daily(day, day)
+    first["is_cloud"] = True
+    assert "is_cloud" not in src.network_daily(day, day).columns
+    assert len(calls) == 1
+
+
+def test_cassandra_freshness_reads_a_few_rows():
+    from datetime import datetime
+    rows = [{"computed_at": datetime(2026, 12, 20, 2)}, {"computed_at": datetime(2026, 12, 21, 2)}]
+    src = data.CassandraSource(FakeSession({"batch_package_daily_downloads": rows}))
+    assert src.freshness() == datetime(2026, 12, 21, 2)
