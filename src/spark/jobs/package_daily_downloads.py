@@ -12,6 +12,10 @@ and computes, per package and day (UTC, the dt partition):
 It writes the result to the Cassandra table cran_analytics.batch_package_daily_downloads
 (created by deploy/cassandra_init.sh) and as Parquet to HDFS /data/batch/package_daily_downloads/dt=YYYY-MM-DD.
 
+It also writes one row per day over all packages (batch_daily_downloads, /data/batch/daily_downloads), so
+that a page showing daily totals does not have to read every package-day. Its unique_ips are the distinct
+client addresses of the day, not the sum over packages, and active_packages the packages downloaded.
+
 Every run recomputes all days, so it is idempotent: the Cassandra rows are overwritten
 (an insert with the same key is an update) and the HDFS copy is replaced. A day that was
 still filling up at the last run is corrected by the next one. Files that Flink has not
@@ -27,11 +31,15 @@ from pyspark.sql import SparkSession
 from pyspark.sql import functions as F
 from pyspark.sql.types import StringType, StructField, StructType
 
+from batch_common import count_if, write_view
+
 HDFS_ROOT = os.environ.get("HDFS_ROOT", "hdfs://namenode:8020/data")
 SOURCE_PATH = f"{HDFS_ROOT}/clean/cran_mirror_package_downloads"
 TARGET_PATH = f"{HDFS_ROOT}/batch/package_daily_downloads"
 KEYSPACE = os.environ.get("CASSANDRA_KEYSPACE", "cran_analytics")
 TABLE = "batch_package_daily_downloads"
+TOTALS_TABLE = "batch_daily_downloads"
+TOTALS_PATH = f"{HDFS_ROOT}/batch/daily_downloads"
 
 # Only the columns the view needs, so Parquet reads only these. dt and hr are the
 # partition directories, declared as strings so that Spark does not infer their types.
@@ -46,24 +54,35 @@ SOURCE_SCHEMA = StructType([
 ])
 
 
-def count_if(condition):
-    return F.count(F.when(condition, True))
+def is_download():
+    return (F.col("outcome") == "SUCCESS") & (F.col("http_method") == "GET")
 
 
-def daily_downloads(spark):
-    is_download = (F.col("outcome") == "SUCCESS") & (F.col("http_method") == "GET")
+def download_counts():
+    """The aggregates of both views."""
+    return [
+        count_if(is_download()).alias("downloads"),
+        count_if(F.col("outcome") == "FAILURE").alias("failed_requests"),
+        F.countDistinct(F.when(is_download(), F.col("ip"))).alias("unique_ips"),
+        *(
+            count_if(is_download() & (F.col("target_system") == system)).alias(f"{system}_downloads")
+            for system in ("source", "windows", "macos")
+        ),
+    ]
+
+
+def package_days(records):
     return (
-        spark.read.schema(SOURCE_SCHEMA).parquet(SOURCE_PATH)
-        .groupBy("package_name", "dt")
-        .agg(
-            count_if(is_download).alias("downloads"),
-            count_if(F.col("outcome") == "FAILURE").alias("failed_requests"),
-            F.countDistinct(F.when(is_download, F.col("ip"))).alias("unique_ips"),
-            *(
-                count_if(is_download & (F.col("target_system") == system)).alias(f"{system}_downloads")
-                for system in ("source", "windows", "macos")
-            ),
-        )
+        records.groupBy("package_name", "dt").agg(*download_counts())
+        .withColumn("day", F.to_date("dt"))
+        .withColumn("computed_at", F.current_timestamp())
+    )
+
+
+def daily_totals(records):
+    active = F.countDistinct(F.when(is_download(), F.col("package_name"))).alias("active_packages")
+    return (
+        records.groupBy("dt").agg(*download_counts(), active)
         .withColumn("day", F.to_date("dt"))
         .withColumn("computed_at", F.current_timestamp())
     )
@@ -81,7 +100,8 @@ def main():
     # Through log4j rather than print, so the lines also reach the driver log in HDFS.
     log = spark._jvm.org.apache.logging.log4j.LogManager.getLogger("package_daily_downloads")
 
-    daily = daily_downloads(spark).cache()
+    records = spark.read.schema(SOURCE_SCHEMA).parquet(SOURCE_PATH).cache()
+    daily = package_days(records).cache()
 
     # One file per day.
     (
@@ -98,6 +118,8 @@ def main():
         .mode("append")
         .save()
     )
+
+    write_view(spark, daily_totals(records), TOTALS_TABLE, TOTALS_PATH, "day")
 
     totals = daily.agg(F.count(F.lit(1)), F.countDistinct("dt"), F.sum("downloads")).first()
     hosts = ", ".join(f"{host} x{n}" for host, n in sorted(executor_hosts(spark).items()))

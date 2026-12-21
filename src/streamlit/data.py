@@ -42,6 +42,10 @@ CLOUD_ASNS = {16509, 14618, 15169, 396982, 8075, 24940, 16276, 23033, 14061, 639
 
 
 BATCH_TTL_S = 600
+# What a browser is sent: a map or a selector with tens of thousands of entries lags.
+MAP_CELL_DEG = 2
+PACKAGE_CHOICES = 1000
+CURVE_POINTS = 300
 
 
 def now() -> datetime:
@@ -51,6 +55,51 @@ def now() -> datetime:
         return datetime.now(timezone.utc)
     at = datetime.fromisoformat(pinned.replace("Z", "+00:00"))
     return at.astimezone(timezone.utc) if at.tzinfo else at.replace(tzinfo=timezone.utc)
+
+
+def map_bubbles(loc: pd.DataFrame, degrees: float = MAP_CELL_DEG) -> pd.DataFrame:
+    """One bubble per square of the map instead of one per city, with all the downloads in it. It sits at the
+    download-weighted middle of its cities and is named after the busiest one."""
+    cities = (loc.dropna(subset=["latitude", "longitude"])
+              .groupby(["country_name", "city", "latitude", "longitude"], dropna=False, as_index=False)["downloads"].sum()
+              .sort_values("downloads", ascending=False))
+    cities = cities.assign(cell_y=cities["latitude"] // degrees, cell_x=cities["longitude"] // degrees,
+                           lat=cities["latitude"] * cities["downloads"], lon=cities["longitude"] * cities["downloads"])
+    cells = cities.groupby(["cell_y", "cell_x"], sort=False).agg(
+        city=("city", "first"), country_name=("country_name", "first"), places=("city", "size"),
+        downloads=("downloads", "sum"), lat=("lat", "sum"), lon=("lon", "sum")).reset_index(drop=True)
+    weight = cells["downloads"].clip(lower=1)
+    name = cells["city"].where(cells["city"].fillna("") != "", "Unnamed place") + ", " + cells["country_name"].fillna("Unknown")
+    more = cells["places"] - 1
+    return pd.DataFrame({
+        "latitude": (cells["lat"] / weight).round(2), "longitude": (cells["lon"] / weight).round(2),
+        "label": name + more.map(lambda n: f" and {n} nearby" if n else ""), "downloads": cells["downloads"]})
+
+
+def curve_ranks(n: int, points: int = CURVE_POINTS) -> np.ndarray:
+    """Ranks 1..n to draw on a log axis: evenly spread there, with every rank at the start."""
+    if n <= points:
+        return np.arange(1, n + 1)
+    return np.unique(np.concatenate([np.geomspace(1, n, points).round().astype(int), [10, 100, n]]))
+
+
+def complete_days(df: pd.DataFrame) -> pd.DataFrame:
+    """Drops the days a batch view has only in part: today, and the day the job ran on (between midnight
+    and the next run, the newest day in the view holds only the hours before that run)."""
+    cutoff = now().date()
+    if "computed_at" in df and df["computed_at"].notna().any():
+        cutoff = min(cutoff, df["computed_at"].max().date())
+    days = pd.to_datetime(df["hour"] if "day" not in df else df["day"])
+    return df[days.dt.date < cutoff]
+
+
+def drop_backlog_day(dq: pd.DataFrame, first_day: date | None) -> tuple[pd.DataFrame, int]:
+    """Leaves out the first day of GitHub collection if it was a backlog: the poller's first poll returns
+    months of history, which the ingest job drops as too old. Returns the rest and the dropped count."""
+    day_one = (dq["source"] == "github_repo_updates") & (dq["day"] == first_day)
+    accepted = dq.loc[day_one & (dq["reason"] == "accepted"), "records"].sum()
+    stale = int(dq.loc[day_one & (dq["reason"] == "stale_timestamp"), "records"].sum())
+    return (dq[~day_one], stale) if stale > accepted else (dq, 0)
 
 
 def target_system(path: str) -> str | None:
@@ -98,6 +147,25 @@ class Source:
     def freshness(self) -> datetime | None: ...
     def date_bounds(self) -> tuple[date, date]: ...
     def package_daily(self, start: date, end: date) -> pd.DataFrame | None: ...
+
+    def daily_totals(self, start: date, end: date) -> pd.DataFrame | None:
+        """One row per day over all packages, summed here from the per-package rows."""
+        pkg = self.package_daily(start, end)
+        if pkg is None or pkg.empty:
+            return pkg
+        sums = [c for c in pkg.columns if c.endswith("downloads") or c in ("unique_ips", "failed_requests")]
+        how = dict.fromkeys(sums, "sum") | ({"computed_at": "max"} if "computed_at" in pkg else {})
+        days = pkg.groupby("day").agg(how)
+        days["active_packages"] = pkg[pkg["downloads"] > 0].groupby("day").size()
+        return days.fillna({"active_packages": 0}).reset_index()
+
+    def package_days(self, package: str, start: date, end: date) -> pd.DataFrame | None:
+        pkg = self.package_daily(start, end)
+        return None if pkg is None else pkg[pkg["package_name"] == package]
+
+    def first_day(self, source: str) -> date | None:
+        """The first day data_quality counted records of the source."""
+        return None
     def top_packages(self, window_days: int) -> pd.DataFrame | None: ...
     def package_trend(self, packages: list[str], end: date, days: int) -> pd.DataFrame | None: ...
     def location_daily(self, start: date, end: date) -> pd.DataFrame | None: ...
@@ -473,13 +541,37 @@ class CassandraSource(Source):
         return self._cached(("package_daily", start, end), lambda: self._df(
             "SELECT * FROM batch_package_daily_downloads WHERE day >= %s AND day <= %s ALLOW FILTERING", (start, end)))
 
-    def top_packages(self, window_days):
+    def daily_totals(self, start, end):
+        df = self._cached(("daily_totals", start, end), lambda: self._per_day("batch_daily_downloads", start, end))
+        # Until the job has written the table: add the days up from the per-package rows (slow).
+        return super().daily_totals(start, end) if df is None or df.empty else df.sort_values("day")
+
+    def package_days(self, package, start, end):
+        return self._df("SELECT * FROM batch_package_daily_downloads WHERE package_name = %s AND day >= %s AND day <= %s",
+                        (package, start, end))
+
+    def first_day(self, source):
+        df = self._cached("quality_days", lambda: self._df("SELECT day, source FROM batch_data_quality"))
+        if df is None or df.empty:
+            return None
+        days = df.loc[df["source"] == source, "day"]
+        return None if days.empty else days.min()
+
+    def _top_snapshot(self):
         # One snapshot (partition) per day; the newest is the current ranking of every package.
         snapshots = self._df("SELECT DISTINCT as_of FROM batch_top_packages")
         if snapshots is None or snapshots.empty:
             return None
         as_of = max(snapshots["as_of"])
         df = self._df("SELECT * FROM batch_top_packages WHERE as_of = %s", (as_of,))
+        df.attrs["as_of"] = as_of
+        return df
+
+    def top_packages(self, window_days):
+        df = self._cached("top_snapshot", self._top_snapshot)  # read once for every window
+        if df is None:
+            return None
+        as_of = df.attrs["as_of"]
         rank = f"rank_{window_days}d"
         top = (df[df[rank].notna()]
                .rename(columns={f"downloads_{window_days}d": "downloads", f"unique_ips_{window_days}d": "unique_ips", rank: "rank"})

@@ -34,6 +34,20 @@ done
   PRIMARY KEY ((package_name), day)
 ) WITH CLUSTERING ORDER BY (day DESC);"
 
+# Filled by the same job: one row per day over all packages, for the pages that show daily totals.
+"${CQLSH[@]}" -e "CREATE TABLE IF NOT EXISTS $KEYSPACE.batch_daily_downloads (
+  day date,
+  downloads bigint,
+  failed_requests bigint,
+  unique_ips bigint,
+  source_downloads bigint,
+  windows_downloads bigint,
+  macos_downloads bigint,
+  active_packages bigint,
+  computed_at timestamp,
+  PRIMARY KEY (day)
+);"
+
 # Filled by the Spark job src/spark/jobs/geo_daily_downloads.py, which truncates and rewrites
 # them on every run. One partition per day; unknown locations are country 'ZZ', region and
 # city '', ASN 0. Country totals of a day:

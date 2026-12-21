@@ -59,10 +59,8 @@ Stage runs `feat/batch-aggregates`; prod runs `dev` (up to PR #20). The differen
   `/stage` are gone, so Uptime Kuma monitors must use the new ones. `/main/dashboard` asks for the login but has
   nothing behind it until prod runs the dashboard.
 - **Prod:**
-  - `deploy/prod.env` still lacks the speed layer's `HEALTH_EXPECT_FLINK_JOBS=7` (it has the off-heap memory already)
-    and `CASSANDRA_MAX_HEAP` (stage: `4G`; with the default 512 MB, three dashboard pages crashed there);
-  - choose `LAG_HORIZON_DAYS` and `LAG_MIN_DOWNLOADS`: with data from 2026-12-06, the default 14-day window measures
-    little before January (`stage.env` uses 7 and 5);
+  - `deploy/prod.env` has the speed layer's job count, `CASSANDRA_MAX_HEAP=4G` (with the default 512 MB, three
+    dashboard pages crashed on stage) and the release-lag window of stage (7 days, 5 downloads);
   - roll out as in `deploy/README.md`, "Speed layer jobs" and "Compacting the small files".
 - **Done when:** `dev` contains the branch, prod runs it, and `/main/dashboard` opens behind the login.
 
@@ -102,7 +100,8 @@ Open items from the deployment of 2026-12-06 (`conversations/zetrextjg-2026-12-0
 - **Open:**
   - the latency target of 5–10 s has not been measured on live data;
   - restarts: the jobs came back after the TaskManagers were recreated, but the live counts then held records twice
-    (SMALL). A JobManager restart and the loss of one TaskManager have not been tried with the speed jobs.
+    (accepted and documented, not removed: the
+    records have no id, so removing repeats would also merge identical requests of the same second). A JobManager restart and the loss of one TaskManager have not been tried with the speed jobs.
 - **Done when:** the latency is measured on stage and is within the target or recorded as a known limit.
 
 ### ML-B Heavy-client / bot detection on real data
