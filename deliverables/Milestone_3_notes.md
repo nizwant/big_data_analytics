@@ -12,8 +12,11 @@ Written 2026-12-06. "Verified" means run on the dev stack on that date; the rest
 | Kafka: single node, RF 1 (topology table, status table) | Three nodes in the `ha` profile (stage/prod), all broker and KRaft controller; RF 3, `min.insync.replicas=2`. Dev stays at one node. | `docker-compose.yml` (`x-kafka`), `deploy/stage.env`, `deploy/prod.env`, `deploy/kafka_init.sh` |
 | Flink: 1 TaskManager, 7 slots (topology table, sizing) | Two identical TaskManagers on stage and prod (`taskmanager2` in the `ha` profile), 7 slots each: 14 slots, of which the three ingest jobs take 7 (3 + 3 + 1). Each has `FLINK_TM_PROCESS_SIZE`, so one TaskManager more memory: 3 GB on stage, 5 GB on prod (10 GB of TaskManagers on a 64 GB VM). Dev keeps one TaskManager, like one DataNode and one Kafka node, unless `ha` is on, and runs the two CRAN jobs at parallelism 1 (`FLINK_CRAN_PARALLELISM`), so the ingest jobs take 3 of its 7 slots. | `docker-compose.yml` (`taskmanager2`) |
 | Data under `/srv/bigdata/{kafka,hdfs,cassandra,airflow,poller}`, SSD/HDD split only in prose | Two roots: `SSD_DIR=/var/lib/bigdata` (Kafka, Cassandra, NameNode metadata, both Postgres databases) and `HDD_DIR=/srv/bigdata` (DataNode blocks, MLflow artifacts, poller state). The prose in "Disk layout" already described this; the env files did not. | `deploy/*.env`, `deploy/README.md` |
-| Filebeat on the mirror: work in progress | Config and install guide written and tested against a real Filebeat 8.19.0 on dev. Not yet run on the real mirror. | `deploy/filebeat/` |
-| Spark, MLflow: planned | Both running. Spark job `package_daily_downloads`; MLflow 3.18 tracking server and registry. | `src/spark/`, `src/mlflow/` |
+| Filebeat on the mirror: work in progress | Config and install guide written and tested against a real Filebeat 8.19.0 on dev. Running on the real mirror since 2026-12-06. | `deploy/filebeat/` |
+| Spark, MLflow: planned | Both running. Seven batch jobs (compaction, package views, geo views, package and mirror aggregates, data quality, release lag); MLflow 3.18 tracking server and registry. Model training on real data is still open. | `src/spark/`, `src/mlflow/` |
+| Flink windowed aggregations and joins, `rt_*` tables: planned | Four speed layer jobs and five `rt_*` tables, among them a temporal join of downloads with GitHub releases. On stage since 2026-12-21, not yet on prod. Inference in Flink is still planned. | `src/pyflink/rt_*.py`, `deploy/cassandra_init.sh` |
+| Airflow: production DAGs planned | DAG `spark_batch` runs the batch jobs daily at 02:00 UTC (stage and prod; the four newest jobs on stage only). | `src/airflow/dags/spark_batch.py`, `src/spark/jobs/job_runner.py` |
+| Streamlit dashboard: planned | Five pages reading Cassandra. On stage since 2026-12-21, not yet on prod. | `src/streamlit/` |
 | `deploy/start_logs.sh` in the deployment procedure and in the test setup | Renamed `deploy/dev_start_logs.sh` (dev only). The Spark backfill service is now `dev-spark-backfill-cran-logs`. | `deploy/`, `docker-compose.yml` |
 | Flink Kafka clients with default settings | Sinks write with `acks=all`, idempotent producers, 50 ms batching and lz4, at least once; sources have client-id prefixes; every client takes the full broker list. | `src/pyflink/kafka_options.py` |
 | GeoIP enrichment (country, city): planned | Implemented in the **batch layer** only: the monthly Airflow DAG `geoip_refresh` loads DB-IP Lite (city and ASN, CC BY 4.0) into HDFS `/data/ref/geoip`; the Spark job `geo_daily_downloads` geolocates the distinct client IPs and writes the views `batch_location_daily_downloads` (country, region, city) and `batch_network_daily_downloads` (ASN). Adds region and ASN to the planned country and city. The clean topics, the Avro schemas and the Flink jobs are unchanged. | `src/airflow/dags/geoip_refresh.py`, `src/spark/jobs/geoip.py`, `src/spark/jobs/geo_daily_downloads.py`, `deploy/cassandra_init.sh` |
@@ -33,10 +36,11 @@ Written 2026-12-06. "Verified" means run on the dev stack on that date; the rest
   Affects the entity model (Release), the data quality table and business case C (adoption lag). Details in
   `poller/README.md`. Measured on dev: 11 of 136 `ReleaseEvent`s were from `cran/*`.
 - **Cassandra from Flink:** Flink 1.20 has no Cassandra SQL connector; decided to write from the PyFlink job with the
-  Python `cassandra-driver` (idempotent upserts, so at-least-once is enough). Not built yet.
-- **Real prod data first:** the first Flink jobs (windows, joins), the `rt_*` tables and any clean-schema change wait
-  for about a day of real data. A draft design exists (tables per query, TWCS, TTL 48 h; the release tables need
-  21-30 days, a deviation from "48 h for all `rt_*` tables" in Milestone 1 that has to be justified in the report).
+  Python `cassandra-driver` (idempotent upserts, so at-least-once is enough). Built: `src/pyflink/rt_sink.py`.
+- **Real prod data first:** the first Flink jobs (windows, joins) and the `rt_*` tables waited for about a day of real
+  data. The `rt_*` tables use TWCS with a 48 h TTL, except the two release tables with 30 days, a deviation from "48 h
+  for all `rt_*` tables" in Milestone 1 that has to be justified in the report: a release is followed for days, and the
+  dashboard lists recent ones.
 - **Why a job container cancels and resubmits rather than restoring a savepoint:** the jobs are SQL, whose state Flink
   does not promise to restore once the query changes, and a changed job is the usual reason to recreate a container. The
   jobs already resume from the Kafka offsets committed at their last checkpoint, as after a JobManager restart; what is
@@ -93,9 +97,9 @@ Written 2026-12-06. "Verified" means run on the dev stack on that date; the rest
   at every file-system operation in turn and check that the next run leaves each hour's data exactly once.
 - **Limit:** a reader that lists a partition during its swap (one rename and the deletes, milliseconds) can see the
   merged file and its sources together. HDFS has no atomic multi-file operation, so batch jobs must not run during a
-  compaction; when Airflow schedules them, one DAG has to run them one after the other.
+  compaction; the DAG `spark_batch` therefore runs them one after the other, compaction first.
 
-### Speed layer: the temporal join and its 6 h delay (decided 2026-12-21, not built yet)
+### Speed layer: the temporal join and its 6 h delay (decided and built 2026-12-21)
 
 - **The join:** Flink temporal join (`FOR SYSTEM_TIME AS OF`) of package downloads (probe side, `event_ts`) with the
   latest upstream release per package (versioned side: `ReleaseEvent`s of the watch-list, `packages` unnested, version
@@ -149,14 +153,31 @@ Written 2026-12-06. "Verified" means run on the dev stack on that date; the rest
 - **Surge thresholds:** at least 20 client IPs in the hour and 3 times the 24 h average: about one alert a day on this
   data. At 10 IPs it was 33 a day, mostly one-off bursts.
 
+### Speed layer: rolled out to stage (2026-12-21)
+
+- **State:** all 7 Flink jobs (3 ingest, 4 speed) run on the two TaskManagers, 3 of 14 slots free, and the health
+  check answers OK. The real-time page shows live data; its release pulse held 215 releases shortly after the start.
+- **Live counts against HDFS:** `rt_mirror_minute` held 907 requests more than the Parquet files of the ingest job,
+  all within 4 of the 62 minutes compared, the ones around the two TaskManager restarts of the rollout. Unique IPs
+  matched exactly, and the downloads matched in the other minutes.
+- **Why (limit for the report):** the ingest jobs write to Kafka at least once, so records since their last checkpoint
+  are written again after a restart, and the `rt_*` jobs count them. The HDFS files stayed exact, so the batch views
+  are not affected. This is the speed layer being approximate and the batch layer correcting it, as in a Lambda
+  architecture; deduplication in the `rt_*` jobs was not added.
+- **Cassandra heap:** with the default 512 MB, the dashboard's reads of whole views (266,000 package-days after two
+  weeks) failed on stage and crashed three pages. Stage now has 4 GB (`CASSANDRA_MAX_HEAP`), the freshness line reads
+  a few rows instead of `max()` over the table, and the large batch reads are cached for 10 minutes (`7a842a3`).
+- Not measured: the latency on live data.
+
 ## Facts worth a table or a paragraph
 
 - **Small files:** Flink finalizes one Parquet file per subtask at every checkpoint, which is 180 files per hour
   per sink (measured: 183 files in one hour partition). About 19,000 files a day on prod (an estimate), so about
   7 million a year. The NameNode metadata on disk was 9 MB for 4,500 files; the extrapolation to a year is an
   estimate. Compaction (2026-12-13): the Spark job `compact_hdfs.py` merges each hour partition of the 8 Flink zones
-  into one file (decisions below; results under "Tests to add"). Not scheduled yet: Airflow cannot submit Spark
-  jobs (backlog ORCH), so it is run by hand.
+  into one file (decisions below; results under "Tests to add"). Scheduled since 2026-12-20: the Airflow DAG
+  `spark_batch` runs it daily through the service `spark-runner`, which runs the Spark driver. On the VMs the first
+  runs merged 213,166 files into 1,879 (stage) and 233,799 into 2,416 (prod), with the same totals for past days.
 - **Heavy-client PoC (business case B):** a logistic regression and a gradient boosting model against the best
   single-feature rule, on 28 session features, MLflow experiment `heavy-clients-poc`. On the **synthetic** dev
   history the gradient boosting model scores PR-AUC 1.000, which is not credible (the history replays one hour of
@@ -263,14 +284,16 @@ the output (screenshots or logs) when writing the tests.
 - Not tested: a broker or DataNode down on the 3-node setup, the data check on a topic that stops growing (only in the
   unit tests; the real limit is 10-30 minutes), Uptime Kuma itself.
 - Limit: it shows that a service answers and that data flows, not that the data is correct (bad-record rates are not
-  checked). The check of Flink counts running jobs against `HEALTH_EXPECT_FLINK_JOBS` (3) and TaskManagers against
+  checked). The check of Flink counts running jobs against `HEALTH_EXPECT_FLINK_JOBS` (3 by default, 7 on stage with the
+  speed layer) and TaskManagers against
   `HEALTH_EXPECT_TASKMANAGERS` (1 by default, 2 in the stage and prod env files; WARN with fewer, FAIL with none).
 
 ## Public access through the cluster ingress (added 2026-12-21)
 
 - **Why:** an addition beyond the planned scope, to make the project more interesting to show: the dashboard can be
   opened from outside the lab network, behind a password.
-- The dashboard and the health endpoint of both VMs are published by the nginx ingress of the Akira Kubernetes cluster:
+- The dashboard and the health endpoint of both VMs are published by the nginx ingress of the Akira Kubernetes cluster
+  (live since 2026-12-21, after stage ran the new version; prod has no dashboard yet):
   `bigcran.mi2.ai/{main,stage}/health` and `bigcran.mi2.ai/{main,stage}/dashboard` (GitOps repository
   `namespace-cran-mirror`: a Service and Endpoints pointing at the VM address, and an Ingress). Milestone 2 describes
   Streamlit but not how users reach it. The health addresses were `bigcran.mi2.ai/{main,stage}` before.
@@ -289,7 +312,9 @@ the output (screenshots or logs) when writing the tests.
 - **Verified on dev (2026-12-21),** in a temporary container with the prefix `stage/dashboard`: page, `_stcore/health`,
   the map file and a websocket upgrade answer under the prefix; with no prefix the root still works. The health check
   answered OK with the prefix `main/dashboard` and at the root; 25 unit tests of `src/healthcheck` pass. **Not tested:**
-  the ingress routes, the login and the maps in a browser; not deployed on stage or prod.
+  the ingress routes, the login and the maps in a browser.
+  After the push (2026-12-21): both health routes answer OK, both dashboard routes ask for the login (401 without it), and
+  the old health addresses answer 404.
 
 ## Real data observations (stage, 2026-12-06)
 

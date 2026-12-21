@@ -128,7 +128,7 @@ it is down, the monitor sees no answer, which Uptime Kuma also reports.
 ### Public addresses
 
 The VMs are reachable only inside the lab network. The ingress of the Akira cluster publishes two of their ports
-(repository `namespace-cran-mirror`, `kustomization/health.yaml`; a push to its `main` is applied within a minute):
+(repository `namespace-cran-mirror`, `kustomization/health.yaml`; a push to its `main` is applied within a minute).
 
 | Public address | VM address | Login |
 |---|---|---|
@@ -138,7 +138,8 @@ The VMs are reachable only inside the lab network. The ingress of the Akira clus
 | `https://bigcran.mi2.ai/stage/dashboard` | `http://10.0.10.111:8501/stage/dashboard` | yes |
 
 What follows `/main/health` is appended to `/health`, so `/main/health/data` and `/main/health?strict=1` work. Uptime
-Kuma monitors that use the public addresses must use these; the earlier `/main` and `/stage` are gone.
+Kuma monitors that use the public addresses must use these; the earlier `/main` and `/stage` are gone. `/main/dashboard`
+needs the dashboard running on prod.
 
 The dashboard login is basic auth at the ingress (user and password hash in `kustomization/dashboard_auth.yaml` of
 that repository; a new password: `openssl passwd -apr1`), and `http://` is redirected to `https://`. On the VM's own
@@ -205,7 +206,8 @@ A growing `/data/raw/cran_mirror_logs_bad` (look at `reject_reason` in its Parqu
 
 ### Compacting the small files
 
-The Airflow DAG `spark_batch` runs the compaction daily at 02:00 UTC, followed by the two batch views. It
+The Airflow DAG `spark_batch` runs the compaction daily at 02:00 UTC, followed by the batch jobs (package
+and location views, package and mirror aggregates, data quality, release lag). It
 merges each hour partition that ended at least 2 hours ago into one file; see `README.md` (Spark) for what it
 does. Airflow asks the service `spark-runner` to run the jobs. Set it up once per VM (the DAG is created
 paused):
@@ -265,6 +267,23 @@ same amount.
 docker compose --profile speed up -d --no-deps --no-recreate flink-rt-mirror-minute-job \
   flink-rt-top-packages-job flink-rt-surge-job flink-rt-releases-job
 ```
+
+On a VM, after pulling (done on stage 2026-12-21; `stage.env` has the memory, the expected job count and the
+release-lag settings and a 4 GB Cassandra heap; `prod.env` still needs `HEALTH_EXPECT_FLINK_JOBS=7` and
+`CASSANDRA_MAX_HEAP`, and a changed heap needs `up -d --no-deps cassandra`):
+
+```sh
+deploy/cassandra_init.sh $E                                                    # the batch_* and rt_* tables
+docker compose $E build flink-cran-logs-job spark-runner dashboard health
+docker compose $E up -d --no-deps taskmanager taskmanager2                     # restarts every Flink job
+docker compose $E up -d --no-deps spark-runner dashboard health
+docker compose $E up -d --no-deps --no-recreate flink-rt-mirror-minute-job \
+  flink-rt-top-packages-job flink-rt-surge-job flink-rt-releases-job
+```
+
+After a restart of the ingest jobs the live counts show a spike: up to 60 s of records are written to Kafka again and
+counted twice. It leaves the 60-minute chart within the hour; the rows stay in Cassandra until their TTL. The batch
+tables are computed from HDFS and are not affected.
 
 On start a job reads the Kafka topics from "now minus what it needs" (1 h for the minute and top tables, 7 days and 6 h
 for surges and releases), which rebuilds its state; the upserts make that repeat harmless.

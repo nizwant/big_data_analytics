@@ -1,9 +1,9 @@
 # Dashboard requirements
 
 Requirements and data contract of the Streamlit dashboard in `src/streamlit/`: what it shows, which
-analytics, and which Cassandra tables it reads. Written 2026-12-18 against `feat/flink-second-taskmanager`;
-keep it in step with the code. Status: the initial version implements every page; elements whose table
-does not exist yet show which task fills it.
+analytics, and which Cassandra tables it reads. Written 2026-12-18, brought up to date 2026-12-21; keep it in
+step with the code. Status: every page is implemented and runs on stage; elements whose table does not exist
+yet show which task fills it.
 
 ## Purpose and scope
 
@@ -21,22 +21,27 @@ Out of scope: writing to any store, user accounts, and alerting outside the app.
 
 ## Data available today
 
-The dashboard can be built on three Cassandra batch tables today. Every other view needs a table that doesn’t exist yet. The raw material is in Kafka and HDFS: every request, every package download and every GitHub event, already validated. What’s missing is the jobs that aggregate them into Cassandra. This section is based on the code at the top of the unmerged branch stack (`feat/flink-second-taskmanager`, 14 Dec), not on queries against prod, which isn’t reachable from here.
+Stage has 14 of the 20 tables of the data contract: nine `batch_*` tables filled by Spark and five `rt_*` tables
+filled by the Flink speed layer. Prod has only the first three batch tables so far. What is missing needs a model
+(heavy clients, load forecast, live scores) or the optional activity clustering.
 
 ### Cassandra, keyspace cran_analytics (what the dashboard reads)
 
+The first three batch tables, whose definitions the other ones follow:
+
 | Table | Key | Columns | Filled by | Refresh |
 | --- | --- | --- | --- | --- |
-| `batch_package_daily_downloads` | (package\_name), day DESC | downloads, failed\_requests, unique\_ips, source\_downloads, windows\_downloads, macos\_downloads, computed\_at | Spark `package_daily_downloads` | By hand (no Airflow DAG yet) |
-| `batch_location_daily_downloads` | (day), country\_iso, region, city | country\_name, latitude, longitude, downloads, unique\_ips, failed\_requests, geoip\_db, computed\_at | Spark `geo_daily_downloads` | By hand. Truncated and rewritten on every run |
-| `batch_network_daily_downloads` | (day), asn | as\_org, downloads, unique\_ips, failed\_requests, geoip\_db, computed\_at | Spark `geo_daily_downloads` | By hand. Truncated and rewritten on every run |
-| `rt_*` | – | – | Flink speed layer (SL-1) | Not built |
+| `batch_package_daily_downloads` | (package\_name), day DESC | downloads, failed\_requests, unique\_ips, source\_downloads, windows\_downloads, macos\_downloads, computed\_at | Spark `package_daily_downloads` | Daily (DAG `spark_batch`) |
+| `batch_location_daily_downloads` | (day), country\_iso, region, city | country\_name, latitude, longitude, downloads, unique\_ips, failed\_requests, geoip\_db, computed\_at | Spark `geo_daily_downloads` | Daily. Truncated and rewritten on every run |
+| `batch_network_daily_downloads` | (day), asn | as\_org, downloads, unique\_ips, failed\_requests, geoip\_db, computed\_at | Spark `geo_daily_downloads` | Daily. Truncated and rewritten on every run |
+
+The other tables are listed under "Data contract" below.
 
 “downloads” means the same thing in all three tables: successful GET requests for a package file (`.tar.gz`, `.tgz`, `.zip`). So a day’s total is identical in each. Unknown locations are stored as country `ZZ` and ASN 0.
 
 Query-pattern limits to design around:
 
-- `batch_package_daily_downloads` is partitioned by package. “Top packages on a day” therefore needs a full scan (about 18,000 partitions). That’s fine for a cached daily query, but a dedicated top-N table would be better.
+- `batch_package_daily_downloads` is partitioned by package, so “top packages” needs a full scan there; `batch_top_packages` serves the ranking instead.
 - The geo tables are partitioned by day, so one day or a short range costs one partition per day.
 - For a few seconds during each Spark run, the geo tables are empty. The dashboard should show “refreshing” rather than zeros.
 
@@ -50,7 +55,7 @@ Query-pattern limits to design around:
 | Rejected records | `*_bad` raw zones | `/data/raw/*_bad` | reject\_reason (data quality) |
 | Watch-list | `github_repo_list` | `/data/raw/github_repo_list` | package, owner, repo, tier |
 
-Two gaps matter for the spec. `bytes_sent` exists only on the request stream, not on downloads, so a bandwidth chart has to come from `cran_mirror_logs_clean`. And no table records the HTTP status breakdown (404, 5xx) or the non-package requests, which the mirror health view needs.
+`bytes_sent` exists only on the request stream, not on downloads, so bandwidth, the HTTP status breakdown and non-package requests come from `cran_mirror_logs_clean` (`batch_mirror_hourly`, `batch_mirror_daily_requests`, `rt_mirror_minute`).
 
 ### What the data looks like (sample hour, example_data/cran_logs_1h.txt)
 
@@ -97,7 +102,7 @@ Prod has collected real logs since 6 Dec, so 28 days of history arrive around 3 
 | --- | --- | --- | --- |
 | B. Heavy-client classifier | Mirror health | PoC only | A table of scored sessions or a daily share of heavy traffic |
 | A. Hourly load forecast | Mirror health | Not started | A forecast table with lower and upper bounds per hour |
-| C. Release-to-download lag | Adoption | Not started (statistics, not ML) | A lag table per package and version |
+| C. Release-to-download lag | Adoption | Built (statistics, not ML): `batch_release_lag` | A lag table per package and version |
 | F. Activity clustering | Mirror health | Optional, not started | A cluster label per package |
 
 The dashboard can show model quality (PR-AUC, the last training date) from a small `batch_model_runs` table that the training job writes alongside MLflow. That keeps MLflow off the dashboard’s network path.
@@ -132,17 +137,18 @@ The landing page: “How busy is the mirror and what do people download?”
 | Cloud vs consumer | Share of downloads from cloud or hosting ASNs (Amazon, Google, Microsoft, Hetzner, OVH…) against ISPs, per day | `batch_network_daily_downloads` plus a static ASN category list in the app | Now |
 | Attribution | “IP geolocation by DB-IP” with a link, required by CC BY 4.0 | – | Now |
 
-### 3. Real-time demand (needs the speed layer, SL-1)
+### 3. Real-time demand (speed layer)
 
 “What is happening on the mirror right now?” The page auto-refreshes every 10 s.
 
 | Element | Analytic | Source | Ready |
 | --- | --- | --- | --- |
-| Live KPIs | Requests per minute, downloads per minute, bytes per second, error rate over the last 5 and 60 min | `rt_mirror_minute` | SL-1 |
-| Live top-N | Top 20 packages over the last 15 min and 60 min, ranked by distinct IPs | `rt_top_packages` | SL-1 |
-| Surge alerts | Packages whose current window exceeds the rolling baseline (task D), with the factor and a linked GitHub release if one exists | `rt_surge_alerts` | SL-1 |
-| Recent releases | GitHub ReleaseEvents and tag creations from the last 48 h on watched repos, upstream and `cran/*` shown separately | `rt_github_releases` | SL-1 |
-| Today so far | Live minute counts appended to the historical daily line: the merged real-time and batch chart promised in Milestone 2 | `rt_mirror_minute` + `batch_package_daily_downloads` | SL-1 |
+| Live KPIs | Requests per minute, downloads per minute, bytes per second, error rate over the last 5 and 60 min | `rt_mirror_minute` | Now |
+| Live top-N | Top 20 packages over the last 15 min and 60 min, ranked by distinct IPs | `rt_top_packages` | Now |
+| Surge alerts | Hours with at least 20 client IPs for a package, 3 times its 24 h average or more (task D), with the factor and, about 6 h later, the GitHub release behind it. Last 7 days | `rt_surge_alerts` | Now |
+| Release pulse | Downloads of each package since its latest release of the last 7 days, the released version apart (temporal join, about 6 h behind) | `rt_release_pulse` | Now |
+| Recent releases | GitHub ReleaseEvents and tag creations from the last 48 h on watched upstream repos (no `cran/*`) | `rt_github_releases` | Now |
+| Today so far | Downloads of the complete days of the batch view, with today’s live count: the merged real-time and batch chart promised in Milestone 2 | `rt_mirror_minute` + `batch_mirror_hourly` | Now |
 
 ### 4. Mirror health (partly available)
 
@@ -158,7 +164,7 @@ The landing page: “How busy is the mirror and what do people download?”
 | Active vs dormant packages | Packages split by recent downloads and GitHub activity (optional clustering, task F) | `batch_package_activity` (new) | BL-F / BL-C |
 | Data quality | Rejected records per day, source and reason, and the rejected share of all records (rows with reason `accepted` hold the records that passed) | `batch_data_quality` | Now |
 
-### 5. Version adoption and lag (needs BL-C)
+### 5. Version adoption and lag
 
 “How fast does a new release get picked up in Poland?” This page can be a tab inside the package drill-down.
 
@@ -168,12 +174,13 @@ The landing page: “How busy is the mirror and what do people download?”
 | Lag per release | Hours from the release tag (and from the `cran/*` publication) to the peak hour of that version's downloads | `batch_release_lag` | Now |
 | Version migration curve | Share of downloads per version per day after a release (stacked area) | `batch_package_version_daily`  | Now |
 | Lag distribution | Histogram of lag across all measured releases, upstream and `cran` apart; median, p90 | `batch_release_lag` | Now |
+| Old versions still in use | Served package files of the last 30 days, current versions against files under `Archive/` | `batch_mirror_daily_requests` | Now |
 
 ## Data contract: tables the dashboard reads
 
-The dashboard reads 9 existing tables (the 3 first batch tables, the 5 of the Phase 2 jobs and `batch_release_lag`) and needs 8 new ones (4 batch, 4 real-time; the three live-model tables below come on top). Each new table is shaped for one query, following the Milestone 2 rule of one Cassandra table per query. Columns are proposals for the owners of each job to confirm. Every table carries `computed_at`, so the sidebar can show freshness.
+The contract has 20 tables. 14 exist: 9 `batch_*` and 5 `rt_*`. 6 are still missing: `batch_heavy_clients_daily`, `batch_load_forecast`, `batch_package_activity`, `batch_model_runs`, `rt_client_scores` and `rt_heavy_share_minute`; their columns are proposals for the owners of each job to confirm. Each table is shaped for one query, following the Milestone 2 rule of one Cassandra table per query. Every table carries `computed_at`, so the sidebar can show freshness.
 
-### New batch tables (Spark, daily through Airflow)
+### Batch tables (Spark, daily through Airflow)
 
 | Table | Primary key | Columns | Source in HDFS | Owner task |
 | --- | --- | --- | --- | --- |
@@ -188,7 +195,7 @@ The dashboard reads 9 existing tables (the 3 first batch tables, the 5 of the Ph
 | `batch_data_quality` | ((day), source, reason) | records (reason `accepted` = records that passed) | raw/\*\_bad, clean/cran\_mirror\_logs, clean/github\_repo\_updates | Spark `data_quality` (exists) |
 | `batch_model_runs` | ((model\_name), trained\_at) | mlflow\_run\_id, metric\_name, metric\_value, verdict | MLflow run | ML-B, BL-A |
 
-### New real-time tables (Flink, TTL 48 h unless noted)
+### Real-time tables (Flink, TTL 48 h unless noted)
 
 | Table | Primary key | Columns | Source topic |
 | --- | --- | --- | --- |
@@ -215,21 +222,18 @@ The model version is stored on every scored row, so the dashboard can show which
 ### Rules for the dashboard service
 
 - It reads only, with `cassandra-driver`, over the compose network, at consistency ONE. It never connects to Kafka, HDFS or MLflow.
-- Batch queries are cached for 10 minutes (`st.cache_data`); real-time queries for 5 s.
+- The large batch reads (packages, locations and networks per day) and the daily history of “Today so far” are cached for 10 minutes. The real-time page refreshes its live part every 10 s and the release elements every 60 s.
 - If a table is missing or empty, the element shows which task fills it.
-- The health endpoint gets a `streamlit` check, as the backlog asks.
+- The health endpoint checks the service (`dashboard`).
 
 ## Phasing and open questions
 
-The build can start now on pages 1 and 2. They depend on nothing but the three existing tables, and each later phase adds pages as other people’s tasks land.
-
-1. **Phase 1 (done in the initial version):** the app skeleton, the sidebar, pages 1 (Overview) and 2 (Geography and networks), empty states for everything else, a compose service and a health check. It needs only the merged PR stack and a run of the two Spark jobs.
-2. **Phase 2, small Spark additions (no ML, built):** `batch_top_packages`, `batch_mirror_daily_requests`, `batch_mirror_hourly`, `batch_package_version_daily` and `batch_data_quality`. These fill the status, bandwidth, version-migration and data-quality elements. They are cheap and make the health and adoption pages useful before any model exists.
-3. **Phase 3, with SL-1:** page 3 (Real-time demand) and the merged “today so far” chart.
-4. **Phase 4, with ML-B, BL-A, BL-C:** heavy-client share, load forecast and release lag, as each table appears.
+1. **Done:** the app skeleton, the sidebar, the pages Overview and Geography and networks, a compose service and a health check.
+2. **Done:** the Spark tables `batch_top_packages`, `batch_mirror_daily_requests`, `batch_mirror_hourly`, `batch_package_version_daily`, `batch_data_quality` and `batch_release_lag`.
+3. **Done:** the speed layer, the Real-time demand page and the merged “today so far” chart.
+4. **Open, with ML-B, BL-A and BL-F:** heavy-client share and live scores, load forecast, active vs dormant packages.
 
 ### Open questions
 
-- Should the cloud vs consumer split use a hand-kept list of ASNs in the app, or a category column computed in `geo_daily_downloads`?
-- Do live top-N rankings count downloads or distinct IPs? This spec proposes distinct IPs, to damp crawlers.
+- The cloud vs consumer split uses a hand-kept list of ASNs in the app (`CLOUD_ASNS`); should `geo_daily_downloads` compute a category column instead?
 - What are the Deliverable 3 requirements? They may ask for specific visualisations or a demo of model inference, which would change the priorities.

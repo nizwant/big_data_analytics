@@ -8,14 +8,15 @@ does not exist yet shows which task fills it instead of a number.
 | Page | Question | Tables |
 |---|---|---|
 | Overview | How busy is the mirror, what is downloaded? | `batch_package_daily_downloads`, `batch_top_packages` |
-| Real-time demand | What is happening right now? (refresh 10 s) | `rt_mirror_minute`, `rt_top_packages`, `rt_surge_alerts`, `rt_github_releases`, `rt_heavy_share_minute` |
+| Real-time demand | What is happening right now? (refresh 10 s) | `rt_mirror_minute`, `rt_top_packages`, `rt_surge_alerts`, `rt_release_pulse`, `rt_github_releases`, `rt_heavy_share_minute` |
 | Geography & networks | Where from; cloud or consumer networks? | `batch_location_daily_downloads`, `batch_network_daily_downloads` |
 | Mirror health | Errors, load forecast, heavy clients, data quality | `batch_mirror_daily_requests`, `batch_mirror_hourly`, `batch_load_forecast`, `batch_heavy_clients_daily`, `batch_data_quality`, `batch_model_runs` |
 | Version adoption | How fast is a release picked up? | `batch_release_lag`, `batch_package_version_daily`, `batch_package_daily_downloads` |
 
-Tables that exist today (`deploy/cassandra_init.sh`): the three `batch_*_daily_downloads` tables and the five of the
-Phase 2 Spark jobs (`batch_top_packages`, `batch_package_version_daily`, `batch_mirror_daily_requests`,
-`batch_mirror_hourly`, `batch_data_quality`) and `batch_release_lag` (BL-C). The others are the data contract for SL-1, ML-B and BL-A (`BACKLOG.md`).
+Tables that exist (`deploy/cassandra_init.sh`): nine `batch_*` tables filled daily by Spark and five `rt_*` tables
+filled by the Flink speed layer. Still missing, with their elements showing which task fills them:
+`batch_heavy_clients_daily`, `batch_model_runs`, `rt_client_scores` and `rt_heavy_share_minute` (ML-B),
+`batch_load_forecast` (BL-A) and `batch_package_activity` (BL-F), see `BACKLOG.md`.
 Requirements, analytics per page, and the keys and columns of every table: [REQUIREMENTS.md](REQUIREMENTS.md).
 
 ## Run
