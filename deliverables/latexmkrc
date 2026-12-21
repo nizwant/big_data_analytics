@@ -1,0 +1,3 @@
+# Build into deliverables/build/ so the sources stay clean: run `latexmk -pdf <file>.tex` in deliverables/.
+$out_dir = 'build';
+$pdf_mode = 1;
