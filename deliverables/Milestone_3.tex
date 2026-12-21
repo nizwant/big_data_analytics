@@ -600,7 +600,7 @@ Surge alert rate & $\approx$1 per day & 14-day replay \\
 Compaction, first run & 213\,166 $\to$ 1\,879 files (stage) & row counts per day unchanged \\
 Dashboard reads & 3 pages failed at 512\,MB heap; none at 4\,GB & stage \\
 Unit tests & 281 of 281 passed & 5 suites, 2026-12-21 (test document) \\
-End-to-end latency (target 5--10\,s) & not measured & open, SL-1 \\
+End-to-end latency (target 5--10\,s) & not measured & open (Section~6) \\
 \bottomrule
 \end{tabularx}
 \end{table}
@@ -642,53 +642,28 @@ Mirror health page limit who should get access.
 \centering
 \caption{Remaining tasks (from \texttt{BACKLOG.md}).}
 \small
-\begin{tabularx}{\textwidth}{@{}L{1.3cm}L{5.2cm}L{1.9cm}Y@{}}
+\begin{tabularx}{\textwidth}{@{}L{6.2cm}L{2.2cm}Y@{}}
 \toprule
-\textbf{ID} & \textbf{Task} & \textbf{Lead} & \textbf{Done when} \\
+\textbf{Task} & \textbf{Lead} & \textbf{Done when} \\
 \midrule
-REL-1 & Merge the speed layer and dashboard, roll out to prod & Jakub & Prod runs them behind the login \\
-OPS-2 & Prod follow-ups (retention back to 7 days, stage poller token) & -- & \tn{prod.env} matches prod \\
-SL-1 & Speed layer latency and restart behaviour & Jakub & Latency within 5--10\,s or a stated limit \\
-ML-B & Heavy-client detection on real data & Aleks & Controls behave; verdict in MLflow \\
-BL-A & Hourly load forecast & Mateusz & Beats the seasonal baseline; daily forecast table \\
-BL-C & Release lag: review on real data, fix the horizon & Mateusz & Method and horizon written down \\
-BL-F & Package activity clustering (optional) & -- & \tn{batch_package_activity} \\
-TEST-1/2/3 & Re-run manual tests; FA-05 end to end; failure cases and latency & \L{}ukasz, Mateusz & Logged results \\
+Merge the speed layer and dashboard, roll out to prod & Jakub & Prod runs them behind the login \\
+Prod follow-ups (retention back to 7 days, stage poller token) & -- & \tn{prod.env} matches prod \\
+Speed layer latency and restart behaviour & Jakub & Latency within 5--10\,s or a stated limit \\
+Heavy-client detection on real data & Aleks & Controls behave; verdict in MLflow \\
+Hourly load forecast & Mateusz & Beats the seasonal baseline; daily forecast table \\
+Release lag: review on real data, fix the horizon & Mateusz & Method and horizon written down \\
+Package activity clustering (optional) & -- & \tn{batch_package_activity} \\
+Re-run manual tests; FA-05 end to end; failure cases and latency & \L{}ukasz, Mateusz & Logged results \\
 \bottomrule
 \end{tabularx}
 \end{table}
 
-\Needspace{30\baselineskip}
 % =====================================================================
 \section{Team Contributions}
 % =====================================================================
 
 \subsection{Team members and task allocation}
-Unchanged from Milestone 1 (R -- responsible, S -- supporting).
-
-\begin{table}[H]
-\centering
-\caption{Task allocation.}
-\small
-\begin{tabularx}{\textwidth}{@{}Y*{4}{>{\centering\arraybackslash}p{2.0cm}}@{}}
-\toprule
-\textbf{Task / Responsibility} & \footnotesize\textbf{\shortstack{Jakub\\Grzywaczewski\\(PM)}} & \footnotesize\textbf{\shortstack{Mateusz\\Nizwantowski}} & \footnotesize\textbf{\shortstack{Aleks\\Kapich}} & \footnotesize\textbf{\shortstack{\L{}ukasz\\Grabarski}} \\
-\midrule
-High-level architecture definition \& Kafka KRaft deployment & R &  & S & S \\
-PyFlink pipelines: log parsing, model inference, windowed joins, Cassandra sink & R & S &  & S \\
-Project documentation leadership \& system integration & R & S & S &  \\
-CRAN log acquisition daemon \& crantogit batch synchronization & S & R &  & S \\
-Apache Airflow DAG creation \& HDFS Parquet partitioning schemes & S & R & S &  \\
-PySpark batch transformations \& historical aggregation metrics &  & R & S & S \\
-GitHub Events API poller with ETag rate-limiting &  & S & R & S \\
-MLflow setup for tracking package adoption velocity models & S &  & R & S \\
-Apache Cassandra schemas \& setup & S & S & R &  \\
-Streamlit analytics dashboard (real-time + historical view integration) &  & S & S & R \\
-Docker Compose container orchestration across all service layers & S &  & S & R \\
-Pipeline latency benchmarking, stress testing \& documentation formatting & S & S &  & R \\
-\bottomrule
-\end{tabularx}
-\end{table}
+Unchanged from Milestone 1 (R -- responsible, S -- supporting); see the Milestone 1 report.
 
 \subsection{Use of GenAI tools}
 Generative AI tools are used to research data sources, draft project documentation and diagrams, and generate code. Each AI-assisted task follows the

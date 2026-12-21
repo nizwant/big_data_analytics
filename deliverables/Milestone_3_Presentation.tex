@@ -57,7 +57,20 @@
 \end{frame}
 
 % ===========================================================================
-\section{1 \ Since Milestone 2}
+\section{1 \ The goal}
+% ===========================================================================
+\begin{frame}{What we want to know}
+  \centering\vspace{0.2cm}
+  \card{3.6cm}{streamc}{Forecast load}{Hourly downloads, 7 days ahead}\hspace{0.2cm}
+  \card{3.6cm}{badc}{Spot bots}{Bots and CI runners, from behaviour}\hspace{0.2cm}
+  \card{3.6cm}{batchc}{Measure lag}{Release to download peak}
+
+  \vspace{1.2cm}
+  {\large\color{greyc} For the mirror operator (MI2.ai) and R package maintainers}
+\end{frame}
+
+% ===========================================================================
+\section{2 \ Since Milestone 2}
 % ===========================================================================
 \begin{frame}{From pipeline to product}
   \centering\vspace{0.4cm}
@@ -193,7 +206,7 @@
 \end{frame}
 
 % ===========================================================================
-\section{2 \ Dashboard}
+\section{3 \ Dashboard}
 % ===========================================================================
 \begin{frame}{Overview: what is downloaded}
   \shot{m3_dash_overview.png}
@@ -215,7 +228,7 @@
   \shot{m3_dash_geography.png}
 \end{frame}
 
-\begin{frame}{Mirror health and data quality}
+\begin{frame}{Mirror health}
   \shot{m3_dash_health.png}
 \end{frame}
 
@@ -234,7 +247,7 @@
 \end{frame}
 
 % ===========================================================================
-\section{3 \ What the real data told us}
+\section{4 \ What the real data told us}
 % ===========================================================================
 \begin{frame}{The Polish mirror serves the world}
   \centering\vspace{0.4cm}
@@ -254,21 +267,6 @@
   {\large Crawlers and CI, not popular packages: the case for heavy-client detection}
 \end{frame}
 
-\begin{frame}{Clean data in, late events rejected}
-  \begin{columns}[c]
-    \begin{column}{0.42\textwidth}
-      \centering\IfFileExists{figures/m3_dash_quality.png}{\includegraphics[height=0.72\textheight]{figures/m3_dash_quality.png}}{}
-    \end{column}
-    \begin{column}{0.56\textwidth}
-      \begin{itemize}
-        \item CRAN log: \textbf{0 of 3.8\,M} lines rejected
-        \item GitHub: \textbf{4.3\%} rejected, all but one older than 7 days
-        \item Our monitor (6.5\% of requests) filtered out
-      \end{itemize}
-    \end{column}
-  \end{columns}
-\end{frame}
-
 \begin{frame}{GitHub tells us late}
   \centering\vspace{0.4cm}
   \bignum{3.6cm}{streamc}{1\,h}\bignum{3.6cm}{batchc}{4.2\,h}\bignum{3.6cm}{badc}{15\,h}\\[0.2ex]
@@ -278,32 +276,8 @@
   {\large From a release on GitHub to our poller}
 \end{frame}
 
-\begin{frame}{A release reaches the mirror in two days}
-  \begin{columns}[c]
-    \begin{column}{0.4\textwidth}
-      \centering\bignum{4cm}{batchc}{47\,h}\\[0.3ex]{\large median}
-    \end{column}
-    \begin{column}{0.58\textwidth}
-      \begin{itemize}
-        \item GitHub release $\to$ first download of that version
-        \item The mirror syncs once a day
-        \item So we measure adoption in days
-      \end{itemize}
-    \end{column}
-  \end{columns}
-\end{frame}
-
-\begin{frame}{Commits do not announce a release}
-  \centering\vspace{0.4cm}
-  \bignum{4.5cm}{streamc}{36.6\%}\bignum{4.5cm}{greyc}{37.7\%}\\[0.2ex]
-  {\large\makebox[4.5cm]{after a push to main}\makebox[4.5cm]{without one}}
-
-  \vspace{1.0cm}
-  {\large Chance of a release 3--10 days later: no signal}
-\end{frame}
-
 % ===========================================================================
-\section{4 \ Analytical module}
+\section{5 \ Analytical module}
 % ===========================================================================
 \begin{frame}{Four live views}
   \centering\vspace{0.2cm}
@@ -340,15 +314,6 @@
   \shot{m3_dash_pulse.png}
 \end{frame}
 
-\begin{frame}{Checked against an independent computation}
-  \centering\vspace{0.3cm}
-  \bignum{4.4cm}{navy}{333\,h}\bignum{4.4cm}{okc}{11/11}\bignum{4.4cm}{okc}{98.6\%}\\[0.2ex]
-  {\large\makebox[4.4cm]{stage data replayed}\makebox[4.4cm]{surge alerts identical}\makebox[4.4cm]{downloads attributed}}
-
-  \vspace{1.0cm}
-  {\large Cassandra tables vs.\ DuckDB on the same Parquet files}
-\end{frame}
-
 \begin{frame}{The small-files problem, solved}
   \centering\vspace{0.4cm}
   \bignum{4.6cm}{badc}{213\,166}\bignum{1.6cm}{greyc}{$\to$}\bignum{4.0cm}{okc}{1\,879}\\[0.2ex]
@@ -359,7 +324,7 @@
 \end{frame}
 
 % ===========================================================================
-\section{5 \ Tests}
+\section{6 \ Tests}
 % ===========================================================================
 \begin{frame}{281 unit tests, all pass}
   \begin{columns}[c]
@@ -388,7 +353,7 @@
 \end{frame}
 
 % ===========================================================================
-\section{6 \ Next steps}
+\section{7 \ Next steps}
 % ===========================================================================
 \begin{frame}{Models need four weeks of real data}
   \begin{columns}[c]
