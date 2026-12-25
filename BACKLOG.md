@@ -4,8 +4,8 @@ What is left to build, test and write, measured against the promises of Mileston
 (`deliverables/Milestone_1.md`) and Milestone 2 (`deliverables/Milestone_2.tex`). Written 2026-12-13 against the
 top of the PR stack (`feat/geo-ip-lookup-module`, PR #15, which contains #12, #13 and #16). The requirements of
 Deliverable 3 were not in the repository at that date, so the priorities follow the promises, not a grading sheet:
-recheck them once the requirements are known. Last brought up to date 2026-12-21, after `feat/batch-aggregates` was
-rolled out to stage.
+recheck them once the requirements are known. Last brought up to date 2026-12-21, after the dashboard and the speed
+layer were rolled out to prod.
 
 **How to use it:** write your name in a task's *Taken by* line when you start, keep *State* current, and delete the
 task once it is merged. Anything that changes a Milestone 2 statement also gets a line with its reason in
@@ -14,18 +14,18 @@ Milestone 1 allocation table: a default, not an assignment.
 
 ## Built so far
 
-Stage runs `feat/batch-aggregates`; prod runs `dev` (up to PR #20). The difference is REL-1.
+Stage and prod both run `dev` (up to PR #23), since 2026-12-21.
 
 | Area | What runs | Where |
 |---|---|---|
 | Ingest | Filebeat on the mirror → Kafka (prod since 2026-12-06); GitHub poller fed by the Airflow DAG `github_watchlist` | `deploy/filebeat/`, `poller/`, `src/airflow/dags/github_watchlist.py` |
 | Kafka | 3 brokers on stage/prod (RF 3, min ISR 2). Topics `cran_mirror_logs`, `cran_mirror_logs_clean`, `cran_mirror_package_downloads`, `github_repo_updates`, `github_repo_updates_clean`, `github_repo_list` | `docker-compose.yml`, `deploy/kafka_init.sh`, `schemas/*.avsc` |
-| Flink | 3 ingest jobs (validation, Avro, raw and clean Parquet to HDFS) and, on stage, 4 speed layer jobs (`rt_*`, profile `speed`), among them a temporal join. Two TaskManagers on stage/prod (profile `ha`), 7 slots each: 3 free on stage, 7 on prod. Dev runs one, which the 3 ingest and 4 speed jobs fill. A job container cancels the old copy of its job when it starts | `src/pyflink/` |
+| Flink | 3 ingest jobs (validation, Avro, raw and clean Parquet to HDFS) and, on stage and prod, 4 speed layer jobs (`rt_*`, profile `speed`), among them a temporal join. Two TaskManagers on stage/prod (profile `ha`), 7 slots each: 3 free on both. Dev runs one, which the 3 ingest and 4 speed jobs fill. A job container cancels the old copy of its job when it starts | `src/pyflink/` |
 | HDFS | `/data/raw/…`, `/data/clean/…`, partitioned `dt=YYYY-MM-DD/hr=HH` | |
-| Spark | Daily: `compact_hdfs`, `package_daily_downloads`, `geo_daily_downloads` (stage, prod), and `package_aggregates`, `mirror_aggregates`, `data_quality`, `release_lag` (stage). By hand: `heavy_clients_poc` | `src/spark/jobs/` |
+| Spark | Daily (stage, prod): `compact_hdfs`, `package_daily_downloads`, `geo_daily_downloads`, `package_aggregates`, `mirror_aggregates`, `data_quality`, `release_lag`. By hand: `heavy_clients_poc` | `src/spark/jobs/` |
 | Airflow | DAGs `github_watchlist` (daily), `geoip_refresh` (monthly), `spark_batch` (daily 02:00 UTC, runs the Spark jobs through `spark-runner`) and `stack_connectivity_check` (manual) | `src/airflow/dags/` |
-| Cassandra | Keyspace `cran_analytics`. Stage: 9 `batch_*` and 5 `rt_*` tables. Prod: the 3 `batch_*_daily_downloads` tables | `deploy/cassandra_init.sh` |
-| Dashboard | Streamlit, five pages, reading only Cassandra (stage) | `src/streamlit/` |
+| Cassandra | Keyspace `cran_analytics`. Stage and prod: 10 `batch_*` and 5 `rt_*` tables | `deploy/cassandra_init.sh` |
+| Dashboard | Streamlit, five pages, reading only Cassandra (stage, prod) | `src/streamlit/` |
 | MLflow | Tracking server and registry; experiment `heavy-clients-poc` | `src/mlflow/` |
 | Monitoring | Health endpoint for Uptime Kuma | `src/healthcheck/` |
 
@@ -33,7 +33,7 @@ Stage runs `feat/batch-aggregates`; prod runs `dev` (up to PR #20). The differen
 
 | ID | Task | Lead | Depends on | When |
 |---|---|---|---|---|
-| [REL-1](#rel-1-merge-and-roll-out-to-prod) | Merge and roll out to prod | Jakub | – | now |
+| [REL-1](#rel-1-merge-and-roll-out-to-prod) | Merge and roll out to prod (one check left) | Jakub | – | now |
 | [OPS-2](#ops-2-prod-follow-ups-from-the-first-deployment) | Prod follow-ups from the first deployment | whoever runs prod | – | now |
 | [SL-1](#sl-1-speed-layer-latency-and-restart-behaviour) | Speed layer: latency and restart behaviour | Jakub | – | next |
 | [ML-B](#ml-b-heavy-client--bot-detection-on-real-data) | Heavy-client / bot detection on real data | Aleks | real history | next |
@@ -53,16 +53,13 @@ Stage runs `feat/batch-aggregates`; prod runs `dev` (up to PR #20). The differen
 ### REL-1 Merge and roll out to prod
 
 - **Taken by:**
-- **State:** `feat/batch-aggregates` runs on stage (2026-12-21), with all 7 Flink jobs up. It is not merged (its PR
-  is stacked on the dashboard's, #19) and not on prod.
+- **State:** merged (PR #21 and #23) and on prod since 2026-12-21: the dashboard and all 7 Flink jobs are up, health is
+  OK, and a manual `spark_batch` run filled the batch tables. The pages were checked through an SSH tunnel.
 - **Public addresses:** live since 2026-12-21 (`bigcran.mi2.ai/{main,stage}/health` and `/dashboard`); `/main` and
-  `/stage` are gone, so Uptime Kuma monitors must use the new ones. `/main/dashboard` asks for the login but has
-  nothing behind it until prod runs the dashboard.
-- **Prod:**
-  - `deploy/prod.env` has the speed layer's job count, `CASSANDRA_MAX_HEAP=4G` (with the default 512 MB, three
-    dashboard pages crashed on stage) and the release-lag window of stage (7 days, 5 downloads);
-  - roll out as in `deploy/README.md`, "Speed layer jobs" and "Compacting the small files".
-- **Done when:** `dev` contains the branch, prod runs it, and `/main/dashboard` opens behind the login.
+  `/stage` are gone, so Uptime Kuma monitors must use the new ones.
+- **Left:** open `https://bigcran.mi2.ai/main/dashboard` with the login. It answers 401 without it; what is behind it
+  has not been checked.
+- **Done when:** `/main/dashboard` opens behind the login.
 
 ### OPS-2 Prod follow-ups from the first deployment
 
@@ -87,8 +84,8 @@ Open items from the deployment of 2026-12-06 (`conversations/zetrextjg-2026-12-0
 - **Lead:** Jakub (PyFlink pipelines). **Taken by:**
 - **Why:** the speed layer of the Lambda architecture (Milestone 1 §4.1): Milestone 2 tasks **D** (surge detection)
   and the live half of **E** (top packages, error rate, request velocity).
-- **State:** the four jobs (`src/pyflink/rt_*.py`, compose profile `speed`) and the `rt_*` tables run on stage since
-  2026-12-21 and feed the real-time page. Checked before on dev against replayed stage data
+- **State:** the four jobs (`src/pyflink/rt_*.py`, compose profile `speed`) and the `rt_*` tables run on stage and
+  prod since 2026-12-21 and feed the real-time page. Checked before on dev against replayed stage data
   (`deliverables/Milestone_3_notes.md`).
 - **Decided** (reasons in `deliverables/Milestone_3_notes.md`):
   - one Cassandra table per query, TWCS; TTL 48 h, except 30 days for `rt_github_releases` and `rt_release_pulse`,
@@ -160,12 +157,12 @@ Open items from the deployment of 2026-12-06 (`conversations/zetrextjg-2026-12-0
 - **Why:** Milestone 1 deliverable 2 (version adoption and lag analytics) and business case C. Method: peak detection
   on the hourly series after the release timestamp, plus version migration curves.
 - **State:** the Spark job `release_lag` (`src/spark/jobs/release_lag.py`) fills `batch_release_lag`, runs daily in
-  the DAG `spark_batch` on stage and feeds the Version adoption page. Method: a release is a `ReleaseEvent` or tag
-  creation; its tag's version number is matched with `package_version` of the downloads (`.` and `-` alike); the lag
+  the DAG `spark_batch` on stage and prod and feeds the Version adoption page. Method: a release is a `ReleaseEvent` or
+  tag creation; its tag's version number is matched with `package_version` of the downloads (`.` and `-` alike); the lag
   is the time from the release to the hour with the most downloads of that version within the horizon, reported once
   the horizon has been observed and the version had enough downloads. The defaults are 14 days and 10 downloads;
-  stage uses 7 and 5, because its data starts on 2026-12-06. `cran/*` is its own `source`. The synthetic dev data
-  matches no release (use `deploy/seed_dev_from_stage.sh`).
+  stage and prod use 7 and 5, because their data starts on 2026-12-06. `cran/*` is its own `source`. The synthetic dev
+  data matches no release (use `deploy/seed_dev_from_stage.sh`).
   The inputs:
   - `package_name` and `package_version` in `/data/clean/cran_mirror_package_downloads`;
   - `event_ts`, `release_tag`, `packages` and `repo_name` in `/data/clean/github_repo_updates`.
