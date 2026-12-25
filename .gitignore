@@ -227,6 +227,30 @@ scratch
 
 ## Dont upload PDFs
 *.pdf
+# except the submitted deliverables
+!deliverables/pdf/*.pdf
 
 ## Claude
 .claude
+
+# LaTeX build files (deliverables/*.tex build into deliverables/build/, see deliverables/latexmkrc);
+# PDFs are ignored by *.pdf, logs by *.log
+*.aux
+*.bbl
+*.bcf
+*.blg
+*.fdb_latexmk
+*.fls
+*.lof
+*.lot
+*.nav
+*.out
+*.run.xml
+*.snm
+*.synctex
+*.synctex.gz
+*.synctex(busy)
+*.toc
+*.vrb
+*.xdv
+*.dvi

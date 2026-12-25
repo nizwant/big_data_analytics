@@ -1,0 +1,383 @@
+% Milestone 3 test documentation -- CRAN Polish Mirror Demand & GitHub Release Pulse Analysis System
+% Build: latexmk -pdf -outdir=build Milestone_3_Tests.tex   (output renamed TeamName_Tests.pdf)
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[margin=2.3cm]{geometry}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{longtable}
+\usepackage{array}
+\usepackage{ragged2e}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{float}
+\usepackage[font=small,labelfont=bf]{caption}
+\usepackage{listings}
+\usepackage{fancyhdr}
+\usepackage[colorlinks=true,linkcolor=blue!50!black,urlcolor=blue!50!black]{hyperref}
+
+\setlist{itemsep=2pt,topsep=4pt}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{5pt}
+\emergencystretch=3em
+\renewcommand{\arraystretch}{1.15}
+\setcounter{tocdepth}{1}
+\newcolumntype{L}[1]{>{\RaggedRight\arraybackslash}p{#1}}
+\newcolumntype{Y}{>{\RaggedRight\arraybackslash}X}
+\captionsetup[table]{position=top,skip=4pt}
+\setlength{\headheight}{14pt}
+
+\pagestyle{fancy}
+\fancyhf{}
+\lhead{Big Data Analysis Classes | 2026Z}
+\rhead{Milestone 3 -- Test Documentation}
+\cfoot{\thepage}
+
+\newcommand{\teamname}{TeamName}
+\newcommand{\tn}[1]{\texttt{\detokenize{#1}}}
+\newcommand{\pass}{\textcolor{green!45!black}{\textbf{PASS}}}
+\newcommand{\limit}{\textcolor{orange!80!black}{\textbf{LIMIT}}}
+\newcommand{\pend}{\textcolor{gray}{\textbf{PENDING}}}
+
+\lstset{basicstyle=\ttfamily\footnotesize,breaklines=true,frame=single,columns=fullflexible,
+  keepspaces=true,showstringspaces=false}
+
+% Test case table: ID, objective, steps, expected, actual, result
+\newenvironment{testcases}[1]{%
+  \scriptsize
+  \begin{longtable}{@{}L{1.1cm}L{3.6cm}L{6.4cm}L{5.0cm}L{6.6cm}L{1.3cm}@{}}
+  \caption{#1}\\
+  \toprule
+  \textbf{ID} & \textbf{Objective} & \textbf{Steps} & \textbf{Expected result} & \textbf{Actual result} & \textbf{Result} \\
+  \midrule\endfirsthead
+  \toprule
+  \textbf{ID} & \textbf{Objective} & \textbf{Steps} & \textbf{Expected result} & \textbf{Actual result} & \textbf{Result} \\
+  \midrule\endhead
+  \bottomrule\endfoot}
+  {\end{longtable}}
+
+\title{\textbf{Project: CRAN Polish Mirror Demand \& GitHub Release Pulse Analysis System}\\[4pt]
+\large Milestone 3 -- Test Documentation}
+\author{Jakub Grzywaczewski, Mateusz Nizwantowski, Aleks Kapich, \L{}ukasz Grabarski}
+\date{\today}
+
+\begin{document}
+\maketitle
+\tableofcontents
+\newpage
+
+% =====================================================================
+\section{Scope and approach}
+% =====================================================================
+
+This document covers the testing required for Milestone 3:
+\begin{itemize}
+  \item \textbf{functional tests of the analytical module}: the four speed-layer jobs, the Spark batch views and the
+        dashboard's data layer (cases \texttt{AM-nn});
+  \item \textbf{functional tests of features updated since Milestone 2}: compaction, Flink job lifecycle and the second
+        TaskManager, Kafka failover, Filebeat, GeoIP, monitoring and public access (cases \texttt{UP-nn});
+  \item \textbf{evaluation of the machine learning models} for their scenarios (cases \texttt{ML-nn});
+  \item \textbf{unit test suites} of every module, re-run for this milestone.
+\end{itemize}
+
+The Milestone 2 end-to-end suite (21 cases: acquisition, pre-processing, quality; \tn{tests/e2e/run_e2e.py}) passed
+21 of 21 and is unchanged. Its setup script is now called \tn{deploy/dev_start_logs.sh}.
+
+\textbf{Evidence.} Each case names its evidence: a log in \tn{deliverables/test_logs/}, a script in \tn{tests/}, or the
+measurement recorded in \tn{deliverables/Milestone_3_notes.md} on the day it was run. Cases marked ``by hand'' were run
+once with throwaway scripts; their figures come from the notes and have not been re-run.
+
+\subsection{Test environments}
+
+\begin{table}[H]
+\centering
+\caption{Environments under test.}
+\small
+\begin{tabularx}{\textwidth}{@{}L{3.0cm}Y@{}}
+\toprule
+\textbf{Environment} & \textbf{Used for} \\
+\midrule
+dev & Docker Compose on one host; Kafka 4.3.2, HDFS 3.4.2, Flink 1.20.3, Spark 3.5.8, Cassandra 5.0.9, Airflow 3.4.0.
+  The speed-layer check used 14 days of stage data copied into dev (\tn{deploy/seed_dev_from_stage.sh}) and replayed
+  into \tn{replay_*} topics (\tn{deploy/replay_to_kafka.sh}) \\
+stage & VM (16 cores, 64\,GB) with the \tn{ha} profile (3 Kafka brokers, 3 DataNodes, 2 TaskManagers), real mirror
+  logs since 2026-12-06 \\
+unit & Python 3.12 venv (poller, health, Flink guard, dashboard) and the \tn{bigdata/spark:3.5.8} image (Spark jobs) \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Summary of results}
+
+\begin{table}[H]
+\centering
+\caption{Results by group.}
+\small
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+\textbf{Group} & \textbf{Cases} & \textbf{Pass} & \textbf{Known limit} & \textbf{Pending} \\
+\midrule
+Analytical module (AM) & 9 & 8 & 1 & 0 \\
+Updated features (UP) & 11 & 11 & 0 & 0 \\
+ML model evaluation (ML) & 7 & 1 & 0 & 6 \\
+\midrule
+Unit tests (5 suites) & 281 & 281 & -- & -- \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[H]
+\centering
+\caption{Unit test suites, run on 2026-12-21 (logs in \tn{deliverables/test_logs/unit/}).}
+\small
+\begin{tabularx}{\textwidth}{@{}L{3.0cm}L{4.3cm}rY@{}}
+\toprule
+\textbf{Suite} & \textbf{Command} & \textbf{Passed} & \textbf{What is covered} \\
+\midrule
+GitHub poller & \tn{cd poller; pytest -m "not live"} & 122/122 & HTTP and ETag handling, rate limits, scheduler, Kafka sink, watch-list, restart state \\
+Spark jobs & \tn{cd src/spark; pytest} (Spark image) & 103/103 & compaction incl.\ a run killed at every file operation (63), GeoIP lookup (9), heavy-client sessions and labels (13), batch aggregates, release lag and data quality on small DataFrames (12), job runner (6) \\
+Health endpoint & \tn{pytest src/healthcheck} & 25/25 & each check with fake services: Kafka ISR and leaders, Flink jobs and TaskManagers, data freshness, HTTP codes, strict mode \\
+Dashboard & \tn{cd src/streamlit; pytest} & 22/22 & data layer: totals equal across views, complete days only, newest top-package snapshot, cached large reads, map and curve summaries \\
+Flink job guard & \tn{pytest src/pyflink/test_submit.py} & 9/9 & cancelling the running copy of a job (REST API faked) \\
+\midrule
+\textbf{Total} & & \textbf{281/281} & \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Traceability}
+
+\begin{table}[H]
+\centering
+\caption{Modules under test and the cases that cover them.}
+\small
+\begin{tabularx}{\textwidth}{@{}L{5.2cm}L{2.6cm}Y@{}}
+\toprule
+\textbf{Module} & \textbf{Cases} & \textbf{What is checked} \\
+\midrule
+Flink speed layer (\tn{rt_*} jobs) & AM-01 to AM-05 & Correctness against an independent computation, live counts \\
+Spark batch views & AM-06, AM-07 & GeoIP views, aggregates, release lag, data quality \\
+Dashboard & AM-08, AM-09 & Data layer, pages on stage \\
+Compaction (\tn{compact_hdfs}) & UP-01 & Crash safety, unchanged data, late files \\
+Flink lifecycle, second TaskManager & UP-02, UP-03, UP-04 & Single copy per job, failover, memory under backlog \\
+Kafka (3 brokers), Filebeat & UP-05, UP-06 & Failover, delivery \\
+GeoIP refresh, monitor filter & UP-07, UP-08 & DAG, exclusion of \tn{192.168.95.3} \\
+Health endpoint, ingress & UP-09, UP-10 & Monitoring, public access with login \\
+GitHub poller & UP-11 & Unit tests \\
+Heavy-client model, load forecast & ML-00 to ML-06 & Model vs.\ rule, controls \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+% =====================================================================
+\newgeometry{left=2cm,top=2cm,textwidth=25.7cm,textheight=16.2cm,headheight=14pt,headsep=0.5cm,footskip=0.9cm}
+\pdfpagewidth=29.7cm \pdfpageheight=21cm
+\section{Functional tests: analytical module}
+% =====================================================================
+
+AM-01 to AM-04 come from one run (2026-12-21, dev): 14 days of stage data (2026-12-07 to 20, 333 of 336 hours)
+replayed through the four speed-layer jobs; the Cassandra tables were compared with the same figures computed in
+DuckDB directly from the Parquet files.
+
+\begin{testcases}{Analytical module.}
+AM-01 & Minute counts are exact &
+  Seed dev from stage; replay into \tn{replay_*}; run \tn{rt_mirror_minute} with \tn{KAFKA_TOPIC_PREFIX=replay_}; compute
+  the minute totals in DuckDB; compare &
+  Identical per minute &
+  Identical for all minutes of the 333 hours & \pass \\
+\midrule[0.2pt]
+AM-02 & Live top packages are exact &
+  As AM-01 with \tn{rt_top_packages}; rank packages by distinct IPs in 15 and 60\,min windows in DuckDB &
+  Same ranking in both windows &
+  Identical in both windows & \pass \\
+\midrule[0.2pt]
+AM-03 & Surge alerts and their releases &
+  As AM-01 with \tn{rt_surge}; apply the rule ($\geq$20 IPs, $\geq$3$\times$ the 24\,h mean) and the latest release per
+  package in DuckDB &
+  Same alerts with the same release tags &
+  11 of 11 alerts identical, with their release tags ($\approx$1 alert a day) & \pass \\
+\midrule[0.2pt]
+AM-04 & Release pulse (temporal join) &
+  As AM-01 with \tn{rt_releases}; compute downloads per release in its first 7 days in DuckDB &
+  Identical for releases fetched within 6\,h; later ones missing (design limit) &
+  473 releases identical; 9 of 486 missing, all fetched $>$6\,h late; 98.6\% of the attributed downloads present.
+  A first version lost the older of two releases fetched together; fixed by sorting before the ``latest release''
+  view & \pass \\
+\midrule[0.2pt]
+AM-05 & Live counts match HDFS on stage &
+  After the stage rollout (2026-12-21), compare \tn{rt_mirror_minute} with the ingest job's Parquet files over 62
+  minutes &
+  Equal per minute &
+  Equal in 58 minutes; +907 requests in the 4 minutes around the two TaskManager restarts (records repeated by the
+  at-least-once sink); unique IPs equal everywhere. Batch views unaffected & \limit \\
+\midrule[0.2pt]
+AM-06 & GeoIP views add up &
+  Run \tn{spark-geo-daily-downloads} on the cluster; compare per-day totals of the location, network and package views;
+  rerun pinned to an older snapshot (\tn{GEOIP_MONTH=2026-11}), then normally; spot-check known IPs &
+  Equal totals; only one snapshot's rows; known owners &
+  24\,493 downloads (2026-11-28) and 335 (2026-12-06) in all three views; the pinned run left only its rows (113
+  location, 99 network), the normal run restored 2026-12; 1.1.1.1 = Cloudflare AS13335, 8.8.8.8 = Google AS15169,
+  83.0.0.1 = Orange Polska, Warsaw & \pass \\
+\midrule[0.2pt]
+AM-07 & Batch aggregates and release lag &
+  \tn{tests/test_aggregates.py} in the Spark image: package and mirror aggregates, data quality and release lag on
+  hand-made DataFrames (version matching \tn{v1.2-3} = \tn{1.2.3}, horizon, \tn{cran/*} as its own source) &
+  Every expected row &
+  12 of 12 passed (\tn{test_logs/unit/spark.log}) & \pass \\
+\midrule[0.2pt]
+AM-08 & Dashboard data layer &
+  \tn{cd src/streamlit; pytest} &
+  All pass &
+  22 of 22 passed (\tn{test_logs/unit/streamlit.log}) & \pass \\
+\midrule[0.2pt]
+AM-09 & Dashboard pages on real data &
+  Open the five pages at \tn{bigcran.mi2.ai/stage/dashboard} after the daily batch run; with the default 512\,MB
+  Cassandra heap, then with 4\,GB &
+  Every page renders its tables and charts &
+  At 512\,MB three pages failed (reads of 266\,000 package-days); at 4\,GB, with freshness read from a few rows and
+  batch reads cached for 10\,min, all five render (screenshots taken 2026-12-21: Report, Sections 2 and 5) & \pass \\
+\end{testcases}
+
+% =====================================================================
+\section{Functional tests: updated features}
+% =====================================================================
+
+\begin{testcases}{Features added or changed since Milestone 2.}
+UP-01 & Compaction keeps every byte and survives a crash &
+  \tn{tests/compaction/run_test.sh} on a copy of the dev Flink zones (5\,625 files): dry run; run killed with
+  \tn{kill -9} during a swap; rerun with the lock; rerun without; compare with a snapshot
+  (\tn{tests/compaction/verify.py}); add late files to two merged hours &
+  202 partitions become 202 files; the locked run refuses; the next run finishes the journal; no difference to the
+  snapshot; late files merged &
+  Dry run: 5\,601 files in 202 partitions $\to$ 202. Locked run exit code 2. Replay finished, no work files left. Text
+  identical byte for byte (67\,MB), Parquet same 175\,181 rows, schema and types. Late files merged. On the VMs:
+  213\,166 $\to$ 1\,879 files (stage), 233\,799 $\to$ 2\,416 (prod) (\tn{test_logs/compaction/}) & \pass \\
+\midrule[0.2pt]
+UP-02 & One copy of each Flink job &
+  \tn{tests/flink_restart/run_test.sh}: \tn{docker compose restart} of one job container and \tn{--force-recreate} of
+  another, a monitor polling the JobManager every 2\,s; an unnamed job as a negative control; the one-time rollout
+  step &
+  The old copy cancelled before the new one is submitted; never two live copies; the control shows two &
+  Both containers logged ``cancelling the running copy''; exactly one RUNNING copy per name throughout; the unnamed
+  job gave two copies, the rollout step one (\tn{test_logs/flink_restart/}) & \pass \\
+\midrule[0.2pt]
+UP-03 & Failover to the second TaskManager &
+  Stop \tn{taskmanager2}; watch jobs and \tn{/health/flink}; start it again; count records for 90\,s &
+  Jobs restart on the other TaskManager; health WARN; OK again &
+  All 3 jobs restarted on \tn{taskmanager} (0 slots free), WARN ``1/2 TaskManagers''; afterwards 2 TaskManagers, OK.
+  In 90\,s the clean topic grew by 362 records, downloads by 108 & \pass \\
+\midrule[0.2pt]
+UP-04 & Flink memory under a backlog &
+  Replay 26\,047 GitHub events (30 days, 744 hour partitions) through a copy of the job; replay 14 days into the speed
+  jobs &
+  No restarts &
+  First \tn{OutOfMemoryError} and direct-buffer failures; after 64\,KiB Parquet pages, 1\,GB task off-heap and
+  \tn{managed.fraction} 0.1, all 36\,576 messages consumed (lag 0). Speed jobs: restart loop with 0 off-heap,
+  ran through with 384\,MB & \pass \\
+\midrule[0.2pt]
+UP-05 & Kafka failover, 3 brokers (by hand, 2026-12-06) &
+  Throwaway 3-node Compose project; stop broker 1; restart a Flink job container while it is down; send 100 marker
+  lines through Filebeat; start broker 1 &
+  Writes continue with ISR 2; the job runs; no loss or duplicates after the return &
+  Quorum of 3 voters, RF 3, min ISR 2, leaders spread; ISR shrank to 2 and writes continued; job RUNNING; 100 of 100
+  lines delivered; no under-replicated partitions afterwards & \pass \\
+\midrule[0.2pt]
+UP-06 & Filebeat delivery (by hand, 2026-12-06) &
+  Filebeat 8.19.0 against dev Kafka with marker-IP lines: lines before the first start, appended lines, a restart, a
+  new file while stopped &
+  Old lines skipped; new lines exact; no duplicates; new file read from line 1 &
+  0 of 5 old lines; 5 of 5 new lines byte for byte; no duplicates after restart; 3 of 3 lines of the new file;
+  accepted by Flink. Running on the real mirror since 2026-12-06 & \pass \\
+\midrule[0.2pt]
+UP-07 & GeoIP refresh DAG &
+  Unpause \tn{geoip_refresh}; check HDFS; rerun by hand &
+  Both \tn{.mmdb} files in HDFS, no \tn{.tmp}; the rerun downloads nothing &
+  City 125\,263\,009 bytes and ASN 9\,732\,632 bytes written through WebHDFS; the rerun logged ``exists'' & \pass \\
+\midrule[0.2pt]
+UP-08 & Monitor traffic excluded &
+  Set \tn{CRAN_EXCLUDED_IPS=192.168.95.3}; restart the CRAN ingest job; count the address in raw and clean data &
+  Present in raw, absent from clean, not counted as a reject &
+  43 of 725 raw lines from the address; 0 of 1\,151 clean rows (another address appeared 16 times, so the check can
+  see addresses) & \pass \\
+\midrule[0.2pt]
+UP-09 & Health endpoint &
+  Query \tn{/health} and \tn{/health/data}; stop MLflow; expect 2 DataNodes with 1; unit tests &
+  OK; 503 with the failing service; WARN on fewer nodes &
+  8 infrastructure and 5 topic checks OK; 503 \tn{FAIL mlflow}, then 200 OK; 200 WARN (503 with \tn{?strict=1});
+  25 of 25 unit tests & \pass \\
+\midrule[0.2pt]
+UP-10 & Public access through the ingress &
+  After the push of the ingress (2026-12-21): request both health routes, both dashboard routes without a login, and
+  the old health addresses; on dev, serve the dashboard under a path prefix &
+  Health OK; dashboard 401 without login; old routes 404; the app works under the prefix &
+  As expected on all routes; on dev the page, \tn{_stcore/health}, the map file and the websocket answer under
+  \tn{stage/dashboard} & \pass \\
+\midrule[0.2pt]
+UP-11 & GitHub poller regression &
+  \tn{cd poller; pytest -m "not live"} &
+  All pass &
+  122 of 122 passed (\tn{test_logs/unit/poller.log}) & \pass \\
+\end{testcases}
+
+% =====================================================================
+\section{Evaluation of the machine learning models}
+% =====================================================================
+
+\textbf{Case B, heavy clients} (\tn{src/spark/jobs/heavy_clients_poc.py}, MLflow experiment \tn{heavy-clients-poc}):
+sessions per IP; label = sustained traffic in the session's first hour ($\geq$10 requests in $\geq$3 different 5-min
+windows); 28 features from the other hours; logistic regression and gradient boosting against the best single-feature
+rule. Metric: PR-AUC on the validation days; \emph{pass} when the model beats the rule by $\geq$0.02 with 95\% bootstrap
+confidence (1\,000 samples). The scenarios need 28 days of real history (21 training, 7 validation), which prod reaches
+around 2027-01-03; until then they are \pend.
+
+\begin{testcases}{Model evaluation scenarios.}
+ML-00 & The pipeline runs end to end &
+  Synthetic dev history (\tn{dev-spark-backfill-cran-logs}); \tn{spark-heavy-clients-poc} &
+  Sessions, labels, models and verdict logged to MLflow &
+  Runs and logs; gradient boosting PR-AUC 1.000. \textbf{Not a model result}: the history replays one hour, so
+  training and validation sessions are near copies & \pass \\
+\midrule[0.2pt]
+ML-01 & Model vs.\ rule, time split &
+  28 days of real history; \tn{SPLIT=time} &
+  Verdict pass or fail with its confidence interval & Not run: data from 2027-01-03 & \pend \\
+\midrule[0.2pt]
+ML-02 & No memorised clients &
+  \tn{SPLIT=source_session} (whole clients on one side) &
+  Same verdict as ML-01 & Not run & \pend \\
+\midrule[0.2pt]
+ML-03 & Negative control &
+  \tn{POC_CONTROL=shuffle} (permuted labels) &
+  Fail: PR-AUC near the positive rate & Not run & \pend \\
+\midrule[0.2pt]
+ML-04 & Positive control &
+  \tn{POC_CONTROL=planted} (a feature correlated with the label) &
+  Pass & Not run & \pend \\
+\midrule[0.2pt]
+ML-05 & Stability &
+  \tn{SEEDS=1,2,3,4,5} &
+  The same verdict for every seed & Not run & \pend \\
+\midrule[0.2pt]
+ML-06 & Load forecast (case A) &
+  Gradient boosting on lag features vs.\ a seasonal baseline (same hour a week before), time split; MAE and MAPE on
+  hourly downloads &
+  The model beats the baseline & Model not built yet (backlog BL-A) & \pend \\
+\end{testcases}
+\clearpage
+\restoregeometry
+\pdfpagewidth=21cm \pdfpageheight=29.7cm
+
+% =====================================================================
+\section{Not tested yet}
+% =====================================================================
+\begin{itemize}
+  \item End-to-end latency of the speed layer (target 5--10\,s), a JobManager restart with the speed jobs.
+  \item Two Kafka brokers down at once; failover on the real VMs.
+  \item Filebeat moving from stage to prod; Uptime Kuma itself; the data check on a topic that stops growing (unit tests
+        only).
+  \item FA-05 of Milestone 2 (the watch-list handed to the poller via Kafka) end to end on a fresh stack.
+\end{itemize}
+
+\end{document}

@@ -1,0 +1,685 @@
+% Milestone 3 report -- CRAN Polish Mirror Demand & GitHub Release Pulse Analysis System
+% Build: latexmk -pdf -outdir=build Milestone_3.tex     (output to be renamed TeamName_Report.pdf)
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[margin=2.3cm]{geometry}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{longtable}
+\usepackage{array}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{float}
+\usepackage[font=small,labelfont=bf]{caption}
+\usepackage{listings}
+\usepackage{fancyhdr}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,backgrounds,calc,decorations.pathreplacing}
+\usepackage[colorlinks=true,linkcolor=blue!50!black,urlcolor=blue!50!black]{hyperref}
+
+\setlist{itemsep=2pt,topsep=4pt}
+\usepackage{ragged2e}
+\usepackage{needspace}
+\emergencystretch=3em
+\setcounter{tocdepth}{1}
+\newcolumntype{L}[1]{>{\RaggedRight\arraybackslash}p{#1}}
+\newcolumntype{Y}{>{\RaggedRight\arraybackslash}X}
+\newcommand{\hd}[1]{\par\Needspace{7\baselineskip}\medskip\noindent\textbf{#1}\par\nopagebreak\smallskip}
+\captionsetup[table]{position=top,skip=4pt}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{5pt}
+\renewcommand{\arraystretch}{1.15}
+
+\pagestyle{fancy}
+\fancyhf{}
+\lhead{Big Data Analysis Classes | 2026Z}
+\rhead{Milestone 3 -- Project Report}
+\cfoot{\thepage}
+
+\newcommand{\teamname}{TeamName}
+\newcommand{\todo}[1]{\textcolor{red}{\textbf{[TODO: #1]}}}
+\newcommand{\done}{\textbf{Implemented}}
+\newcommand{\planned}{\textit{Planned}}
+\newcommand{\partialimpl}{\textit{Partial}}
+\newcommand{\tn}[1]{\texttt{\detokenize{#1}}}
+
+% A dashboard screenshot, or a framed placeholder while the file is missing.
+\newcommand{\dashfig}[4][width=\textwidth,height=0.36\textheight,keepaspectratio]{%
+  \begin{figure}[H]\centering
+  \IfFileExists{figures/#2}{\fbox{\includegraphics[#1]{figures/#2}}}%
+    {\fbox{\parbox[c][4.5cm][c]{0.9\textwidth}{\centering\color{gray}Screenshot \texttt{figures/\detokenize{#2}}}}}
+  \caption{#3}\label{#4}\end{figure}}
+
+\lstset{basicstyle=\ttfamily\footnotesize,breaklines=true,frame=single,columns=fullflexible,
+  keepspaces=true,showstringspaces=false}
+
+\title{\textbf{Project: CRAN Polish Mirror Demand \& GitHub Release Pulse Analysis System}\\[4pt]
+\large Milestone 3 -- Project Report}
+\author{Jakub Grzywaczewski, Mateusz Nizwantowski, Aleks Kapich, \L{}ukasz Grabarski}
+\date{\today}
+
+\begin{document}
+\maketitle
+\tableofcontents
+\newpage
+
+% =====================================================================
+\section{Updates to the Milestone 2 Report}
+% =====================================================================
+
+This section lists what changed since Milestone 2 (PM2), with the reason for each change. Everything not listed here
+(data model, data sets, acquisition strategy, environments) is as described in PM2.
+
+\subsection{Business assumptions}
+
+\textbf{No change} to the purpose, the users, the three deliverables or the business cases. Three refinements came from
+real data:
+\begin{itemize}
+  \item \textbf{The mirror syncs with CRAN once a day} and may lag it by up to 2 days, so a new version reaches the mirror
+        in daily steps. Adoption lag (case C) is therefore measured in days, with a 7-day horizon, not in hours.
+  \item \textbf{Commits do not announce a release.} Among repositories that release at all, a push to \texttt{main} in
+        the last 3 days does not raise the chance of a release 3--10 days later (36.6\% with a push, 37.7\%
+        without), so pushes are not used as a speed-layer signal.
+  \item \textbf{Addition: the dashboard is reachable from outside the lab network}, behind a login, at
+        \texttt{bigcran.mi2.ai/\{main,stage\}/dashboard}, so the mirror operator and maintainers can use it.
+\end{itemize}
+
+\subsection{Technical assumptions}
+
+{\footnotesize
+\begin{longtable}{@{}L{2.0cm}L{3.0cm}L{4.4cm}L{5.4cm}@{}}
+\caption{Changes with respect to Milestone 2.}\\
+\toprule
+\textbf{Topic} & \textbf{PM2 assumption} & \textbf{Now} & \textbf{Justification} \\
+\midrule
+\endfirsthead
+\toprule
+\textbf{Topic} & \textbf{PM2 assumption} & \textbf{Now} & \textbf{Justification} \\
+\midrule
+\endhead
+\bottomrule
+\endfoot
+Kafka & Single node, RF~1 &
+  3 brokers, each also a KRaft controller, on stage and prod; RF~3, \tn{min.insync.replicas=2}. Dev keeps one &
+  Required fault tolerance. The brokers share one VM, so they protect against losing a container or its disk, not the VM. \\
+\midrule[0.3pt]
+Flink & 1 TaskManager, 7 slots &
+  2 TaskManagers with 7 slots each (stage, prod); the CRAN jobs run at parallelism 3 (one subtask per partition), 1 on dev &
+  Two workers: if one dies, its jobs restart on the other. Each has its own heap for the Parquet buffers. \\
+\midrule[0.3pt]
+Kafka sinks & Default settings &
+  \tn{acks=all}, idempotent producers, lz4, \emph{at least once} &
+  Exactly once commits a transaction per checkpoint (60\,s), which would add up to a minute against the 5--10\,s
+  target of the speed layer. \\
+\midrule[0.3pt]
+GeoIP & Planned at ingest &
+  Batch layer only: DB-IP Lite (city, ASN) loaded monthly into HDFS by Airflow; a Spark job geolocates distinct IPs &
+  The ingest job is SQL only, and the clean schema stays unchanged. A view is recomputed when the database changes.
+  Adds region and ASN (cloud vs.\ consumer networks). \\
+\midrule[0.3pt]
+Small files & Not addressed &
+  Daily Spark compaction: one file per hour partition, same \tn{dt/hr} layout, journaled and crash-safe &
+  Flink writes one file per subtask and checkpoint (180 files/h per sink). First runs: 213\,166 $\to$ 1\,879 files
+  (stage), 233\,799 $\to$ 2\,416 (prod). \\
+\midrule[0.3pt]
+\tn{cran/*} repos & Treated as upstream &
+  Kept apart (source \texttt{cran}) and left out of all \tn{rt_*} tables &
+  \texttt{github.com/cran} mirrors CRAN publications after acceptance; its events arrive a median 21\,h late. \\
+\midrule[0.3pt]
+Monitor traffic & Counted as a client &
+  \tn{192.168.95.3} (Uptime Kuma) is left out of the clean data (\tn{CRAN_EXCLUDED_IPS}); the raw data keeps it &
+  6.5\% of the requests in the sample hour came from the monitor, not from users. \\
+\midrule[0.3pt]
+Release join & ``Downloads joined with releases via the watch-list'' &
+  Flink temporal join on \tn{event_ts}; the release side's watermark is \tn{fetched_ts - 6 h} &
+  GitHub events reach us late (median 1.0\,h, p90 4.2\,h); 6\,h covers 97.1\% of package releases (Section~\ref{sec:am}). \\
+\midrule[0.3pt]
+\tn{rt_*} TTL & 48\,h for all (PM1) &
+  48\,h, except \tn{rt_github_releases} and \tn{rt_release_pulse}: 30 days &
+  A release is followed for 7 days and the dashboard lists recent ones. \\
+\midrule[0.3pt]
+\tn{rt_forecast_}\allowbreak\tn{vs_actual} & Planned table & Dropped & The forecast is a batch product; no live comparison is needed. \\
+\midrule[0.3pt]
+Airflow & Connectivity check only &
+  \tn{github_watchlist} (daily), \tn{geoip_refresh} (monthly), \tn{spark_batch} (daily, 02:00 UTC) &
+  The watch-list, the GeoIP data and the batch views are refreshed without manual steps. \\
+\midrule[0.3pt]
+Flink job lifecycle & Manual stop, cancel, start &
+  Each job container cancels the running copy of its job before submitting (\tn{src/pyflink/submit.py}) &
+  With free slots, a restarted container would otherwise run a second copy. \\
+\midrule[0.3pt]
+Access & Lab network, SSH only &
+  nginx ingress of the lab's Kubernetes cluster: TLS, one shared login, \tn{/health} open &
+  Results can be shown outside the lab network without application code. \\
+\midrule[0.3pt]
+Cassandra heap & 512\,MB & 4\,GB on stage & Reads of whole views (266\,000 package-days after two weeks) crashed dashboard pages. \\
+\end{longtable}}
+
+\subsection{Implementation status}
+
+\begin{table}[H]
+\centering
+\caption{Implementation status at Milestone 3 (stage runs everything below; prod runs the ingest, compaction and the
+first three batch jobs).}
+\small
+\begin{tabularx}{\textwidth}{@{}L{4.0cm}L{1.3cm}L{2.4cm}Y@{}}
+\toprule
+\textbf{Component} & \textbf{Version} & \textbf{Status} & \textbf{Comment} \\
+\midrule
+Filebeat (on the mirror) & 8.19.0 & \done & Real mirror logs since 2026-12-06 \\
+Kafka (KRaft) + Schema Registry & 4.3.2 / 8.4.1 & \done & 3 brokers, 6 data topics, 3 Avro subjects \\
+PyFlink & 1.20.3 & \done & 3 ingest jobs + 4 speed-layer jobs; model inference \planned \\
+HDFS & 3.4.2 & \done & 3 DataNodes, replication 2; daily compaction \\
+Spark (PySpark) & 3.5.8 & \done & 7 daily batch jobs \\
+Airflow & 3.4.0 & \done & 4 DAGs \\
+Cassandra & 5.0.9 & \done & 15 tables: 5 \tn{rt_*}, 10 \tn{batch_*} \\
+MLflow & 3.18 & \partialimpl & Tracking and registry run; models not yet trained on real data \\
+Streamlit & -- & \done & 5 pages, public behind a login \\
+Health endpoint & -- & \done & For Uptime Kuma; 9 services and data freshness \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+% =====================================================================
+\section{Exploratory Data Analysis}\label{sec:eda}
+% =====================================================================
+
+The EDA uses the real data collected on stage since 2026-12-06 (mirror logs from Filebeat, GitHub events from the
+poller), seen through the dashboard on 2026-12-21, which reads the batch views computed by Spark from HDFS (30-day
+window, so in practice 6--21 December). The GitHub timing figures were computed from the compacted clean Parquet files
+of stage.
+
+\begin{table}[H]
+\centering
+\caption{Summary statistics (stage, real data, 6--21 December 2026).}
+\small
+\begin{tabularx}{\textwidth}{@{}L{6.3cm}L{3.3cm}Y@{}}
+\toprule
+\textbf{Quantity} & \textbf{Value} & \textbf{Note} \\
+\midrule
+\multicolumn{3}{@{}l}{\textit{Mirror traffic}} \\
+Requests & 3\,822\,674 & about 3 per second, as estimated in PM1 \\
+Data served & 1.5\,TB & busiest day 211\,GB (14 Dec), peak hour 74.7\,GB \\
+Requests by type & 53.3 / 29.7 / 13.6 / 3.2\% & web pages / package files / other / index \\
+Client errors (4xx) / server errors (5xx) & 4.79\% / 0.00\% & almost all 4xx are 404 \\
+Package downloads & 1\,011\,133 & 15\,204 packages and 3\,676 client IPs on 20 Dec \\
+Top 10 / top 100 packages & 0.2\% / 1.4\% of downloads & no package dominates \\
+\multicolumn{3}{@{}l}{\textit{Clients}} \\
+Countries & 213 & only 1.6\% of downloads from Poland \\
+Downloads from cloud / hosting networks & 26.0\% & Microsoft (AS8075) alone 14.0\% from 156 IPs \\
+Downloads per IP, top networks & 908 (Microsoft), 1\,884 (Wowrack) & vs.\ 8--15 for Chinese ISPs \\
+Requests from our own monitor (sample hour) & 6.5\% & \tn{192.168.95.3}, now excluded \\
+\multicolumn{3}{@{}l}{\textit{Data quality}} \\
+CRAN log lines rejected & 0 of 3\,823\,185 & \\
+GitHub events rejected & 3\,979 of 93\,046 (4.3\%) & 3\,978 \tn{stale_timestamp}, 1 \tn{missing_field} \\
+\multicolumn{3}{@{}l}{\textit{Releases}} \\
+GitHub release: fetch delay (median / p90 / p99) & 1.0 / 4.2 / 15\,h & upstream repositories, \tn{cran/*} excluded \\
+Releases mapped to a CRAN package & 582 & 2.9\% arrive $>$6\,h late, 0.7\% $>$24\,h \\
+Release $\to$ first download of that version & median 47\,h & 204 of 281 within 7 days \\
+Release $\to$ download peak of that version & median 126\,h, p90 156\,h & 104 upstream releases measured \\
+\tn{cran/*} publication $\to$ download peak & median 83\,h, p90 136\,h & 22 measured \\
+Surge alerts ($\geq$20 IPs and 3$\times$ the 24\,h mean) & $\approx$1 per day & 33 per day with a 10-IP threshold \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\dashfig{m3_dash_overview.png}{Overview page (stage): the last complete day and the downloads per day. Volume rose
+from about 15\,000 to 120\,000--160\,000 downloads a day on 13 December, with 404s rising in step; we have not
+explained this step yet.}{fig:eda-overview}
+\dashfig{m3_dash_geography.png}{Geography and networks (stage): downloads by city (2$^\circ$ grid) and by country;
+Poland, highlighted, is a small share.}{fig:eda-geo}
+\dashfig{m3_dash_health.png}{Mirror health (stage): requests, data served, errors per day and the request mix.}{fig:eda-health}
+\dashfig{m3_dash_adoption.png}{Version adoption (stage): hours from a GitHub release to the download peak of that
+version; upstream releases in blue, \tn{cran/*} publications in orange.}{fig:eda-adoption}
+
+\hd{Findings.}
+\begin{itemize}
+  \item \textbf{The Polish mirror mostly serves the world.} Only 1.6\% of downloads come from Poland (213 countries in
+        total), so ``adoption in Poland'' has to be read as adoption among the mirror's users.
+  \item \textbf{Load is concentrated by client, not by package.} The top 100 packages take 1.4\% of downloads, while
+        one cloud network takes 14\% from 156 addresses (908 downloads per IP). These are mirror crawlers and CI, which is
+        what the heavy-client case (B) and the ASN view are for.
+  \item \textbf{Half of the requests are not downloads.} Web pages are 53\% of requests and package files 30\%, so
+        bot detection must use the full clean log, not only the downloads topic (as decided in PM2).
+  \item \textbf{The CRAN log is clean; GitHub is late.} No log line was rejected. The GitHub rejects are history older
+        than the 7-day window. Releases reach us a median 1\,h after GitHub, \tn{cran/*} a median 21\,h after, which
+        set the speed layer's 6\,h wait (Section~\ref{sec:am}).
+  \item \textbf{Adoption runs on the mirror's daily sync.} The first download of a new version comes a median 47\,h
+        after the release, the download peak a median 126\,h after, so release-pulse numbers are shown by day.
+\end{itemize}
+
+% =====================================================================
+\section{System Architecture}
+% =====================================================================
+
+The system follows the \textbf{Lambda architecture}. Kafka holds every raw and validated stream. The \emph{speed layer}
+(Flink) computes live views within about a minute; the \emph{batch layer} (HDFS, Spark, MLflow) recomputes complete
+views from the full history every night. Both write to the \emph{serving layer} (Cassandra), which the Streamlit
+dashboard reads. Because the batch views are recomputed from HDFS, they correct the speed layer's approximations
+(late releases, records repeated after a restart).
+
+\begin{figure}[H]
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}[x=1cm,y=1cm,
+  box/.style={draw,rounded corners=3pt,minimum width=3.6cm,minimum height=1.05cm,align=center,font=\scriptsize,thick},
+  src/.style={box,fill=gray!10},
+  stream/.style={box,fill=blue!10,draw=blue!60!black},
+  batch/.style={box,fill=orange!12,draw=orange!70!black},
+  shared/.style={box,fill=white,draw=black!70},
+  plan/.style={dashed},
+  flow/.style={-{Latex[length=2mm]},thick,gray!60!black},
+  pflow/.style={-{Latex[length=2mm]},thick,gray!60!black,dashed},
+  lab/.style={font=\tiny,text=black!65,fill=white,inner sep=1pt},
+  layer/.style={font=\bfseries\scriptsize,anchor=north west}]
+  \begin{scope}[on background layer]
+    \fill[blue!60!cyan,opacity=0.14,rounded corners=6pt] (0.0,-5.0) rectangle (7.5,-8.3);
+    \draw[blue!60!black,opacity=0.5,rounded corners=6pt,thick] (0.0,-5.0) rectangle (7.5,-8.3);
+    \fill[orange,opacity=0.14,rounded corners=6pt] (8.2,-5.0) rectangle (17.0,-9.7);
+    \draw[orange!70!black,opacity=0.5,rounded corners=6pt,thick] (8.2,-5.0) rectangle (17.0,-9.7);
+    \fill[gray,opacity=0.12,rounded corners=6pt] (0.0,-10.3) rectangle (17.0,-12.9);
+    \draw[gray,opacity=0.6,rounded corners=6pt,thick] (0.0,-10.3) rectangle (17.0,-12.9);
+  \end{scope}
+  \node[layer,text=blue!50!black] at (0.2,-5.05) {SPEED LAYER};
+  \node[layer,text=orange!60!black] at (8.4,-5.05) {BATCH LAYER};
+  \node[layer,text=black!60] at (0.2,-10.35) {SERVING LAYER};
+  \node[font=\bfseries\small] at (8.5,1.3) {Lambda architecture (speed layer + batch layer + serving layer)};
+  % sources
+  \node[src] (logs) at (2.0,0) {CRAN mirror access log\\(cran.mi2.ai)};
+  \node[src] (gh)   at (6.5,0) {GitHub Events API\\(watch-list + global)};
+  \node[src] (ctg)  at (11.0,0) {r-universe-org/cran-to-git\\(\texttt{crantogit.csv})};
+  \node[src] (dbip) at (15.2,0) {DB-IP Lite\\(city, ASN; CC BY 4.0)};
+  % ingestion and orchestration
+  \node[shared] (fb)   at (2.0,-2) {Filebeat on the mirror\\(log generator on dev)};
+  \node[shared] (poll) at (6.5,-2) {GitHub poller\\(ETag, two tiers)};
+  \node[batch,minimum width=5.0cm] (af) at (13.6,-2) {Airflow: \texttt{github\_watchlist} (daily),\\\texttt{geoip\_refresh} (monthly),\\\texttt{spark\_batch} (daily, 02:00 UTC)};
+  \node[shared,minimum width=10.6cm] (kafka) at (5.7,-4) {Kafka, 3 brokers (KRaft, RF 3, min ISR 2) + Schema Registry (Avro)\\raw topics, \texttt{*\_clean} topics, \texttt{cran\_mirror\_package\_downloads}, \texttt{github\_repo\_list}};
+  % speed layer
+  \node[stream,text width=6.3cm,minimum height=2.1cm] (flink) at (3.75,-6.75) {Flink 1.20 (PyFlink), 2 TaskManagers $\times$ 7 slots\\[2pt]
+     \textbf{ingest (3 jobs):} parse, validate, deduplicate,\\extract downloads\\
+     \textbf{speed (4 jobs):} minute counts, top packages,\\surge alerts, release pulse (temporal join)\\[2pt]
+     \textit{model inference (planned)}};
+  % batch layer
+  \node[batch] (hdfs)  at (10.5,-6.75) {HDFS, 3 DataNodes, RF 2\\raw / clean / bad / ref (GeoIP)};
+  \node[batch] (spark) at (14.9,-6.75) {Spark 3.5, 7 daily jobs\\compaction, views, GeoIP,\\quality, release lag};
+  \node[batch] (mlf)   at (10.5,-8.8) {MLflow tracking + registry\\\textit{heavy-client model (PoC)}};
+  % serving layer
+  \node[stream] (rt) at (3.75,-11.6) {Cassandra \texttt{rt\_*} (5 tables)\\TWCS, TTL 48\,h / 30\,d};
+  \node[shared,minimum width=3.4cm] (st) at (8.5,-11.6) {Streamlit dashboard\\5 pages};
+  \node[batch] (bt) at (14.9,-11.6) {Cassandra \texttt{batch\_*} (10 tables)\\recomputed daily};
+  % access and monitoring
+  \node[shared] (ing) at (8.5,-14.1) {nginx ingress \texttt{bigcran.mi2.ai}\\TLS + login};
+  \node[src] (users) at (3.75,-14.1) {Mirror operator,\\maintainers (browser)};
+  \node[shared] (hc) at (14.9,-14.1) {Health endpoint (all services,\\data freshness) $\to$ Uptime Kuma};
+  % flows
+  \draw[flow] (logs) -- (fb);
+  \draw[flow] (gh) -- (poll);
+  \draw[flow] (ctg.south) -- (ctg.south |- af.north);
+  \draw[flow] (dbip.south) -- (dbip.south |- af.north);
+  \draw[flow] (fb) -- (fb |- kafka.north);
+  \draw[flow] (7.0,-2.53) -- (7.0,-3.47);
+  \draw[flow] (6.0,-3.47) -- (6.0,-2.53);
+  \node[lab,anchor=east] at (5.9,-3.0) {watch-list};
+  \draw[flow] (11.5,-2.72) |- (kafka.east);
+  \node[lab,anchor=west] at (11.55,-3.2) {\texttt{github\_repo\_list}};
+  \draw[flow] (2.5,-4.53) -- (2.5,-5.5);
+  \node[lab,anchor=east] at (2.45,-5.0) {raw};
+  \draw[flow] (5.0,-5.5) -- (5.0,-4.53);
+  \node[lab,anchor=west] at (5.05,-5.0) {clean, downloads};
+  \draw[flow] (flink.east |- hdfs) -- (hdfs.west);
+  \node[lab,anchor=south] at (7.8,-6.7) {Parquet};
+  \draw[flow] (11.9,-2.72) -- (11.9,-6.22);
+  \node[lab,anchor=west] at (11.95,-5.3) {GeoIP};
+  \draw[flow] (spark.north |- af.south) -- (spark.north);
+  \draw[{Latex[length=2mm]}-{Latex[length=2mm]},thick,gray!60!black] (hdfs) -- (spark);
+  \draw[flow] (13.4,-7.28) |- (mlf.east);
+  \node[lab,anchor=west] at (13.45,-8.2) {training};
+  \draw[pflow] (mlf.west) -- (6.3,-8.8) -- (6.3,-7.82);
+  \node[lab,anchor=north] at (7.4,-8.85) {model (planned)};
+  \draw[flow] (flink.south) -- (rt.north);
+  \draw[flow] (spark.south) -- (bt.north);
+  \draw[flow] (rt) -- (st);
+  \draw[flow] (bt) -- (st);
+  \draw[flow] (st) -- (ing);
+  \draw[flow] (ing) -- (users);
+  % legend
+  \node[stream,minimum width=0.6cm,minimum height=0.35cm] at (1,-15.4) {};
+  \node[anchor=west,font=\scriptsize] at (1.4,-15.4) {stream path};
+  \node[batch,minimum width=0.6cm,minimum height=0.35cm] at (4.6,-15.4) {};
+  \node[anchor=west,font=\scriptsize] at (5.0,-15.4) {batch path};
+  \node[shared,minimum width=0.6cm,minimum height=0.35cm] at (8.2,-15.4) {};
+  \node[anchor=west,font=\scriptsize] at (8.6,-15.4) {shared};
+  \draw[pflow] (11.0,-15.4) -- (12.0,-15.4);
+  \node[anchor=west,font=\scriptsize] at (12.1,-15.4) {planned};
+\end{tikzpicture}}
+\caption{Solution architecture -- \textbf{Lambda architecture} (speed layer in blue, batch layer in orange, serving
+layer in grey). Everything is implemented except model inference in Flink (dashed).}
+\label{fig:arch}
+\end{figure}
+
+\hd{Layers.}
+\begin{itemize}
+  \item \textbf{Ingestion.} Filebeat on the mirror ships each log line to Kafka. The GitHub poller reads its watch-list
+        from \tn{github_repo_list}, which the DAG \tn{github_watchlist} builds daily from \tn{crantogit.csv}.
+  \item \textbf{Messaging.} Kafka with 3 brokers, 3 partitions per topic, keyed by package or repository; Avro schemas
+        in the Schema Registry for the clean and derived topics.
+  \item \textbf{Speed layer.} Three ingest jobs validate the data and write clean topics and Parquet. Four speed jobs read
+        the clean topics and upsert into Cassandra \tn{rt_*} (Section~\ref{sec:am}).
+  \item \textbf{Batch layer.} HDFS keeps the immutable history (\tn{dt=/hr=} partitions). The DAG \tn{spark_batch} runs
+        compaction and then the six view jobs, one after the other, every night. MLflow tracks the model experiments.
+  \item \textbf{Serving layer.} Cassandra keyspace \tn{cran_analytics}: one table per query; \tn{rt_*} with TWCS and a
+        TTL, \tn{batch_*} rewritten by each run. Streamlit reads only Cassandra.
+  \item \textbf{Access and monitoring.} The Kubernetes ingress publishes the dashboard (behind a login) and the health
+        endpoint of both VMs; Uptime Kuma polls the health endpoint.
+\end{itemize}
+
+\begin{figure}[H]
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}[node distance=0.32cm,
+  j/.style={draw=orange!70!black,fill=orange!12,rounded corners=3pt,thick,minimum height=0.95cm,text width=1.75cm,align=center,font=\scriptsize},
+  t/.style={draw=black!60,fill=white,rounded corners=3pt,thick,minimum height=0.95cm,align=center,font=\scriptsize},
+  flow/.style={-{Latex[length=1.8mm]},thick,gray!60!black}]
+  \node[t] (clk) {02:00\\UTC};
+  \node[j,right=of clk] (c) {\texttt{compact\_hdfs}};
+  \node[j,right=of c] (p) {package daily downloads};
+  \node[j,right=of p] (g) {geo daily downloads};
+  \node[j,right=of g] (pa) {package aggregates};
+  \node[j,right=of pa] (m) {mirror aggregates};
+  \node[j,right=of m] (q) {data quality};
+  \node[j,right=of q] (r) {release lag};
+  \node[t,right=of r] (cs) {Cassandra\\\texttt{batch\_*}};
+  \foreach \a/\b in {clk/c,c/p,p/g,g/pa,pa/m,m/q,q/r,r/cs} \draw[flow] (\a) -- (\b);
+\end{tikzpicture}}
+\caption{The DAG \tn{spark_batch}: compaction first, then the view jobs one after the other, because a job reading
+HDFS during a partition swap could count rows twice.}
+\label{fig:dag}
+\end{figure}
+
+\begin{table}[H]
+\centering
+\caption{Technologies.}
+\small
+\begin{tabularx}{\textwidth}{@{}L{2.9cm}L{4.0cm}L{2.2cm}Y@{}}
+\toprule
+\textbf{Layer} & \textbf{Technology} & \textbf{Status} & \textbf{Role} \\
+\midrule
+Ingestion & Filebeat 8.19, GitHub poller (Python) & \done & Mirror log and GitHub events to Kafka \\
+Messaging & Kafka 4.3.2 (KRaft), Schema Registry 8.4.1 & \done & Buffering, replay, Avro schemas \\
+Stream processing & Flink 1.20.3 (PyFlink, Table API/SQL) & \done & Validation, extraction, windows, temporal join \\
+Batch storage & HDFS 3.4.2, Parquet & \done & Immutable raw and clean history \\
+Batch processing & Spark 3.5.8 (PySpark) & \done & Compaction, views, GeoIP, release lag, features \\
+Orchestration & Airflow 3.4.0 & \done & Watch-list, GeoIP and batch schedules \\
+Serving & Cassandra 5.0.9 & \done & \tn{rt_*} and \tn{batch_*} tables \\
+ML & MLflow 3.18, scikit-learn & \partialimpl & Experiment tracking, registry; models pending real history \\
+Visualisation & Streamlit & \done & Dashboard (5 pages) \\
+Operations & Docker Compose (dev/stage/prod), health endpoint, nginx ingress & \done & Deployment, monitoring, public access \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\hd{Changes to the environments since PM2.} Stage and prod enable the profiles \tn{ha} (3 Kafka brokers, 3 DataNodes,
+a second TaskManager), \tn{github}, the Spark services and, on stage so far, \tn{speed} (the four speed jobs). Data lives on two roots:
+the SSD (\tn{/var/lib/bigdata}: Kafka, Cassandra, NameNode metadata, Postgres) and the HDD (\tn{/srv/bigdata}: DataNode
+blocks, MLflow artifacts, poller state). Changes go to stage first and to prod after they have run there.
+
+% =====================================================================
+\section{Data Preprocessing}
+% =====================================================================
+
+\hd{Final pipeline.}
+\begin{enumerate}
+  \item \textbf{Raw landing} (Flink): every raw message is kept byte for byte, in Kafka and in HDFS text files by
+        arrival hour.
+  \item \textbf{Parsing and validation} (Flink): common log format, method, status range, and the event time between
+        7 days in the past and 5 minutes in the future of the Kafka arrival. Rejected records go to \tn{*_bad} with a
+        reason. \textbf{New:} the addresses in \tn{CRAN_EXCLUDED_IPS} (our monitor) are left out of the clean data and
+        are not counted as rejects.
+  \item \textbf{Download extraction} (Flink): only package files; name, version, artifact type, platform, outcome.
+  \item \textbf{GitHub events} (Flink): deduplication on \tn{event_id} (48\,h state), validation, Avro and Parquet.
+        \textbf{New:} \tn{cran/*} repositories are tagged as source \texttt{cran} downstream and left out of the speed layer.
+  \item \textbf{Compaction} (Spark, \textbf{new}): the files of each hour partition are merged into one; text joined
+        end to end, Parquet rewritten with the same schema and swapped only when the row multisets match.
+  \item \textbf{Enrichment} (Spark, \textbf{new}): GeoIP lookup of the distinct client IPs against the newest DB-IP
+        snapshot (country, region, city, ASN; unknown is \texttt{ZZ}/ASN~0).
+  \item \textbf{Aggregation} (Flink and Spark): minute, hour and day aggregates per package, version, location and
+        network; releases matched to downloads by version (tag \texttt{v1.2-3} = version \texttt{1.2.3}).
+  \item \textbf{Feature extraction} (Spark): sessions per IP (a gap of 30\,min starts a new one) and 28 session
+        features for case B (\tn{src/spark/jobs/heavy_clients.py}).
+\end{enumerate}
+
+\hd{Incomplete and repeated data.} Empty hours are filled with 0 in the hourly views. Duplicate GitHub events are
+dropped in Flink; the CRAN log has no record id, so a line repeated after a restart (at least once, up to the 60\,s
+since the last checkpoint) cannot be told from an identical request. HDFS stays exact, so the batch views are
+unaffected; the live counts can be slightly too high (Section~\ref{sec:am}).
+
+\hd{Reject rates on stage.} No CRAN log line was rejected (0 of 3\,823\,185). Of 93\,046 GitHub records, 3\,979
+(4.3\%) were rejected, all but one as \tn{stale_timestamp}: events older than the 7-day window that a first poll of a
+timeline returns. The first day (6 December, 77\,145 old events) is left out of the figure. Duplicate GitHub events
+dropped by Flink are not counted in \tn{batch_data_quality}.
+
+\dashfig[width=0.5\textwidth]{m3_dash_quality.png}{Data quality on the Mirror health page (stage): rejected records per
+source, day and reason.}{fig:quality}
+
+% =====================================================================
+\section{Analytical Module}\label{sec:am}
+% =====================================================================
+
+\begin{table}[H]
+\centering
+\caption{Analytical tasks of PM2 and their state.}
+\small
+\begin{tabularx}{\textwidth}{@{}L{3.6cm}L{2.0cm}L{2.3cm}Y@{}}
+\toprule
+\textbf{Task} & \textbf{Mode} & \textbf{State} & \textbf{Where} \\
+\midrule
+A. Hourly load forecast & Batch & \planned & Needs weeks of history; \tn{batch_mirror_hourly} is its input \\
+B. Bot / heavy-client detection & Batch (+ stream) & \partialimpl & PoC with controls; pending 28 days of real data \\
+C. Release-to-download lag & Batch & \done & Spark \tn{release_lag} $\to$ \tn{batch_release_lag} \\
+D. Surge detection & Stream & \done & Flink \tn{rt_surge} $\to$ \tn{rt_surge_alerts} \\
+E. Top packages, errors, velocity & Stream + batch & \done & \tn{rt_top_packages}, \tn{rt_mirror_minute}, daily aggregates \\
+F. Activity clustering (optional) & Batch & \planned & Release features are available \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Speed layer}
+
+\begin{table}[H]
+\centering
+\caption{Speed-layer jobs (Flink SQL; Python Cassandra sink with idempotent upserts).}
+\small
+\begin{tabularx}{\textwidth}{@{}L{3.0cm}L{4.6cm}Y@{}}
+\toprule
+\textbf{Job} & \textbf{Computation} & \textbf{Table} \\
+\midrule
+\tn{rt_mirror_minute} & 1-minute tumbling window: requests, downloads, bytes, 4xx and 5xx errors, unique IPs & \tn{rt_mirror_minute} \\
+\tn{rt_top_packages} & 15 and 60\,min sliding windows (1\,min slide), ranked by distinct IPs & \tn{rt_top_packages} \\
+\tn{rt_surge} & Hour with $\geq$20 client IPs and $\geq$3$\times$ the hourly mean of the 24\,h before & \tn{rt_surge_alerts} \\
+\tn{rt_releases} & Upstream releases as they arrive; temporal join of downloads with the latest release per package & \tn{rt_github_releases}, \tn{rt_release_pulse} \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\hd{The temporal join and its 6\,h wait.} A download (probe side, \tn{event_ts}) is matched with the latest release of
+its package that was published before it (\tn{FOR SYSTEM_TIME AS OF}). GitHub events reach us late, so the release
+side's watermark is \tn{fetched_ts - 6 h}: Flink keeps the downloads in checkpointed state (about 40\,000 rows) until
+no release that should match them can still arrive. A surge alert is written at once, and its release columns are
+added about 6\,h later. Releases are sorted by event time before the ``latest release'' view, because the
+deduplication would otherwise drop an older release that arrives after a newer one.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[x=1.15cm,y=1cm,
+  ev/.style={circle,fill=#1,inner sep=2.2pt},
+  lab/.style={font=\scriptsize,align=center},
+  flow/.style={-{Latex[length=2mm]},thick,gray!60!black}]
+  \draw[-{Latex[length=2.5mm]},thick,black!70] (0,0) -- (13.4,0) node[right,font=\scriptsize]{time};
+  \foreach \x/\l in {0/0\,h,2/2\,h,4/4\,h,6/6\,h,8/8\,h,10/10\,h,12/12\,h} \draw (\x,0.08) -- (\x,-0.08) node[below,font=\tiny]{\l};
+  \node[ev=orange!80!black] at (0.8,0) {};
+  \node[lab,above] at (0.8,0.15) {release\\\texttt{event\_ts}};
+  \node[ev=orange!50] at (1.8,0) {};
+  \node[lab,below] at (1.6,-0.3) {fetched\\(median +1\,h)};
+  \node[ev=blue!70!black] at (3.6,0) {};
+  \node[lab,below] at (3.6,-0.3) {download\\\texttt{event\_ts} $=d$};
+  \node[ev=green!50!black] at (9.6,0) {};
+  \node[lab,below] at (9.6,-0.3) {matched, written\\to Cassandra};
+  \draw[decorate,decoration={brace,amplitude=5pt},thick,blue!60!black] (3.6,0.3) -- (9.6,0.3)
+     node[midway,above=6pt,lab]{the join waits until the release watermark \texttt{fetched\_ts}\,$-$\,6\,h passes $d$};
+  \node[ev=red!70!black] at (12.2,0) {};
+  \node[lab,above,text=red!60!black] at (12.2,0.15) {a release fetched\\$>$6\,h late (2.9\%)};
+  \draw[flow,red!60!black,dashed] (12.2,-0.2) to[out=-95,in=-10] node[below,lab,text=red!60!black,pos=0.55]{not matched in the speed layer; \tn{batch_release_lag} corrects it} (4.4,-1.0);
+\end{tikzpicture}
+\caption{Temporal join of downloads with releases: why the live release columns are about 6\,h old.}
+\label{fig:tj}
+\end{figure}
+
+\subsection{Batch layer}
+
+\begin{table}[H]
+\centering
+\caption{Spark jobs, run daily by the DAG \tn{spark_batch} (Figure~\ref{fig:dag}). Every run recomputes all days
+(idempotent).}
+\small
+\begin{tabularx}{\textwidth}{@{}L{4.4cm}Y@{}}
+\toprule
+\textbf{Job} & \textbf{Output} \\
+\midrule
+\tn{compact_hdfs} & One file per hour partition in the 8 Flink zones \\
+\tn{package_daily_downloads} & \tn{batch_package_daily_downloads}, \tn{batch_daily_downloads} \\
+\tn{geo_daily_downloads} & \tn{batch_location_daily_downloads} (country, region, city), \tn{batch_network_daily_downloads} (ASN) \\
+\tn{package_aggregates} & \tn{batch_top_packages}, \tn{batch_package_version_daily} \\
+\tn{mirror_aggregates} & \tn{batch_mirror_daily_requests} (status classes), \tn{batch_mirror_hourly} (load) \\
+\tn{data_quality} & \tn{batch_data_quality}: accepted and rejected records per day, source and reason \\
+\tn{release_lag} & \tn{batch_release_lag}: time from a release to the hour with most downloads of that version, within a
+  horizon (7 days and $\geq$5 downloads on stage, 14 days and 10 by default); \tn{cran/*} as its own source \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Presentation layer}
+
+The dashboard has five pages: \textbf{Overview} (complete days, top packages, package drill-down), \textbf{Real-time
+demand} (refresh every 10\,s: minute counts, live top packages, surge alerts, release pulse), \textbf{Geography and
+networks} (map, ASN ranking), \textbf{Mirror health} (errors, hourly load, data quality; places for the forecast and
+heavy-client views) and \textbf{Version adoption} (release lag, version mix). Each element reads one table; an element
+whose table does not exist yet names the task that fills it.
+
+\dashfig{m3_dash_realtime.png}{Real-time demand page (stage, 21 Dec 13:27 UTC): 172 requests and 141 downloads a
+minute, the last 60 minutes, and the live top packages.}{fig:rt}
+\dashfig{m3_dash_lambda.png}{Lambda in one chart: complete days from the batch view (blue) and today so far from the
+speed layer (orange).}{fig:lambda}
+\dashfig{m3_dash_pulse.png}{Release pulse (stage): downloads since each upstream release, split into the released
+version and other versions, from the temporal join.}{fig:pulse}
+
+\subsection{Performance evaluation}
+
+The speed layer was checked against an independent computation: 14 days of stage data (2026-12-07 to 2026-12-20) were
+replayed into dev, the four jobs ran on them, and the Cassandra tables were compared with the same figures computed in
+DuckDB from the Parquet files.
+
+\begin{table}[H]
+\centering
+\caption{Key metrics of the analytical module.}
+\small
+\begin{tabularx}{\textwidth}{@{}L{4.8cm}L{3.3cm}Y@{}}
+\toprule
+\textbf{Metric} & \textbf{Value} & \textbf{How measured} \\
+\midrule
+Minute totals, releases, top packages (both windows) & identical & replay vs.\ DuckDB, 333 hours \\
+Surge alerts with their release tags & 11 of 11 identical & same \\
+Release pulse: releases on time & 473 of 486 identical & the 9 missing were all $>$6\,h late \\
+Release pulse: attributed downloads & 98.6\% & same \\
+Upstream releases arriving within the 6\,h wait & 97.1\% & stage, 582 package releases \\
+Live counts vs.\ HDFS (stage) & +907 requests in 4 of 62 min; unique IPs exact & records repeated after 2 TaskManager restarts \\
+Surge alert rate & $\approx$1 per day & 14-day replay \\
+Compaction, first run & 213\,166 $\to$ 1\,879 files (stage) & row counts per day unchanged \\
+Dashboard reads & 3 pages failed at 512\,MB heap; none at 4\,GB & stage \\
+Unit tests & 281 of 281 passed & 5 suites, 2026-12-21 (test document) \\
+End-to-end latency (target 5--10\,s) & not measured & open (Section~6) \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\Needspace{10\baselineskip}
+\subsection{Machine learning models}
+
+\hd{Case B, heavy clients.} The PoC (\tn{heavy_clients_poc.py}) asks whether a model separates heavy clients
+(sustained traffic: $\geq$10 requests in $\geq$3 different 5-minute windows of a session's first hour) better than the
+best single-feature rule. It uses 28 features from the session's other hours, logistic regression and gradient
+boosting, and a time split (21 days of training, 7 of validation). Its verdict is \emph{pass} when the model beats the
+rule by $\geq$0.02 PR-AUC with 95\% bootstrap confidence. Every run is logged to MLflow (\tn{heavy-clients-poc}).
+Controls guard against a leaking label:
+\begin{itemize}
+  \item a \textbf{shuffled-label} control, which must fail;
+  \item a \textbf{planted-feature} control, which must pass;
+  \item a \textbf{source-session} split, with whole clients on one side;
+  \item several \textbf{seeds}.
+\end{itemize}
+
+\hd{Result.} On the synthetic dev history the model scores PR-AUC 1.000. This is \textbf{not a result}: that history
+replays one sample hour, so training and validation sessions are near copies. Prod reaches the 28 days of real history
+around 2027-01-03, when the PoC and its controls will be run. A backfill of the mirror's older log files would allow it
+sooner. After a pass, the model is registered in MLflow and loaded by Flink for live scoring
+(\tn{rt_client_scores}).
+
+\hd{Case A, load forecast.} Not started. The spec is unchanged from PM2 (lags of 1--24 and 168\,h, gradient boosting
+against a seasonal baseline, time split); it needs several weeks of hourly history.
+
+\hd{Known limits.} Releases fetched more than 6\,h late are not matched live (2.9\%); records repeated after a restart
+are counted twice in \tn{rt_*}; latency has not been measured; the shared login and the visible client IPs on the
+Mirror health page limit who should get access.
+
+% =====================================================================
+\section{Project Planning}
+% =====================================================================
+
+\begin{table}[H]
+\centering
+\caption{Remaining tasks (from \texttt{BACKLOG.md}).}
+\small
+\begin{tabularx}{\textwidth}{@{}L{6.2cm}L{2.2cm}Y@{}}
+\toprule
+\textbf{Task} & \textbf{Lead} & \textbf{Done when} \\
+\midrule
+Merge the speed layer and dashboard, roll out to prod & Jakub & Prod runs them behind the login \\
+Prod follow-ups (retention back to 7 days, stage poller token) & -- & \tn{prod.env} matches prod \\
+Speed layer latency and restart behaviour & Jakub & Latency within 5--10\,s or a stated limit \\
+Heavy-client detection on real data & Aleks & Controls behave; verdict in MLflow \\
+Hourly load forecast & Mateusz & Beats the seasonal baseline; daily forecast table \\
+Release lag: review on real data, fix the horizon & Mateusz & Method and horizon written down \\
+Package activity clustering (optional) & -- & \tn{batch_package_activity} \\
+Re-run manual tests; FA-05 end to end; failure cases and latency & \L{}ukasz, Mateusz & Logged results \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+% =====================================================================
+\section{Team Contributions}
+% =====================================================================
+
+\subsection{Team members and task allocation}
+Unchanged from Milestone 1 (R -- responsible, S -- supporting); see the Milestone 1 report.
+
+\subsection{Use of GenAI tools}
+Generative AI tools are used to research data sources, draft project documentation and diagrams, and generate code. Each AI-assisted task follows the
+same workflow: the responsible member writes a prompt with the task requirements and source materials, checks the output against the primary source
+and iterates when necessary. Conversations that produced part of the solution are stored in the repository (\texttt{conversations/}).
+
+% =====================================================================
+\section{References}
+% =====================================================================
+\begin{enumerate}
+  \item CRAN mirror logs: Polish CRAN mirror (cran.mi2.ai), Apache common log format.
+  \item crantogit: \url{https://github.com/r-universe-org/cran-to-git}
+  \item GitHub REST API, Events: \url{https://docs.github.com/en/rest/activity/events}
+  \item IP geolocation by DB-IP (\url{https://db-ip.com}), IP to City Lite and IP to ASN Lite, licensed under CC BY 4.0.
+  \item Documentation of Apache Kafka, Flink, Spark, Airflow, Cassandra, Hadoop (HDFS), MLflow, Streamlit, Filebeat.
+  \item Source code: \url{https://github.com/nizwant/big_data_analytics}
+\end{enumerate}
+
+\end{document}

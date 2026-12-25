@@ -8,7 +8,7 @@ This project proposes an analytics system for Poland's CRAN mirror (`cran.m2.ai`
 - Measure the time between GitHub releases and download peaks, and track version migration.
 - Match CRAN packages to their upstream repositories using the `r-universe` `crantogit` mapping.
 
-See [Milestone 1](deliverables/Milestone_1.pdf) for the project proposal and architecture.
+See [Milestone 1](deliverables/pdf/Milestone_1.pdf) for the project proposal and architecture.
 
 ## Running
 
