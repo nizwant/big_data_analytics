@@ -182,7 +182,10 @@ rt_table() {  # rt_table <name> <columns and key> <ttl days> <compaction window:
     AND compaction = {'class': 'TimeWindowCompactionStrategy', 'compaction_window_size': ${4% *}, 'compaction_window_unit': '${4#* }'};"
 }
 rt_table rt_mirror_minute 'day date, minute timestamp, requests bigint, downloads bigint, bytes_sent bigint,
-  errors_4xx bigint, errors_5xx bigint, unique_ips bigint, PRIMARY KEY ((day), minute)' 2 '6 HOURS' 'minute DESC'
+  errors_4xx bigint, errors_5xx bigint, unique_ips bigint, updated_at timestamp,
+  PRIMARY KEY ((day), minute)' 2 '6 HOURS' 'minute DESC'
+# For tables created before the column existed (2026-12-26); without it the minute job cannot start.
+"${CQLSH[@]}" -e "ALTER TABLE $KEYSPACE.rt_mirror_minute ADD IF NOT EXISTS updated_at timestamp;"
 rt_table rt_top_packages '"window" text, "rank" int, package_name text, downloads bigint, unique_ips bigint,
   updated_at timestamp, PRIMARY KEY (("window"), "rank")' 2 '6 HOURS'
 rt_table rt_surge_alerts 'day date, detected_at timestamp, package_name text, window_count bigint,

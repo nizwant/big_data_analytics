@@ -160,10 +160,11 @@ Stage and prod both run `dev` (up to PR #23), since 2026-12-21. Public health ch
     and are not matched in the speed layer; `batch_release_lag` covers them;
   - `cran/*` stays out of all `rt_*` tables; `rt_forecast_vs_actual` is dropped.
 - **Open:**
-  - **Latency:** not measured on live data (test AM-10 in `deliverables/Milestone_4_notes.md`). The target of 5–10 s
-    (Milestone 1 §4.3) **cannot be met by the current design**: `rt_mirror_minute` writes a one-minute window once, after
-    a watermark that trails by another minute, so a request shows up 1–2 minutes later. Surge alerts close with the hour,
-    and the release pulse trails by about 6 h.
+  - **Latency:** the minute counts now update every 2 s instead of 1–2 minutes later (2026-12-26, tested on a stack of its
+    own with `tests/speed_layer/run_test.sh`). **Not on the VMs yet:** `deploy/README.md`, "Speed layer jobs", has the
+    steps; do stage first, then prod before the demo. Then measure the whole path on stage (test AM-10 in
+    `deliverables/Milestone_4_notes.md`) against the target of 5–10 s (Milestone 1 §4.3). The other views stay slower by
+    design: top packages 1–2 minutes, surge alerts at the end of the hour, the release pulse about 6 h.
   - **Loss of a TaskManager:** the 7 jobs use 11 of the 14 slots (3 + 3 + 1 for the ingest jobs, one per speed job), but
     one TaskManager has 7. So if one dies, not every job fits on the other, although the Milestone 3 report says its jobs
     restart there; that was tested with the 3 ingest jobs only. Test it (UP-13), then choose: accept and document it, raise
@@ -173,7 +174,7 @@ Stage and prod both run `dev` (up to PR #23), since 2026-12-21. Public health ch
   - **JobManager restart** with the speed jobs has not been tried (UP-12).
   - After the TaskManagers were recreated on stage, the live counts held records twice. This is accepted and documented,
     not removed: the records have no id, so removing repeats would also merge identical requests of the same second.
-- **Done when:** the latency is measured on stage and recorded as a known limit with its reason, and the behaviour
+- **Done when:** the new minute job runs on stage and prod, its latency is measured on stage, and the behaviour
   after losing a TaskManager is known and written down.
 
 ### EDA-1 Explain the burst in downloads, 13 to 17 December

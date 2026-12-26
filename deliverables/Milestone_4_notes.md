@@ -43,7 +43,7 @@ data only (PR-AUC 1.000 on the synthetic history is not a result: it replays one
 
 | Promise (M1, M2) | State 2026-12-26 | Missing |
 |---|---|---|
-| 1. Real-time demand dashboard | Done: live top packages, velocity, surge alerts with their release | Latency not measured; by design 1–2 minutes, not 5–10 s (section 5) |
+| 1. Real-time demand dashboard | Done: live top packages, velocity, surge alerts with their release | Minute counts update within seconds (section 5); to deploy and to measure on stage (SL-1) |
 | 2. Version adoption and lag | Done: lag per release, version migration curves | A reliable lag (section 5) and the final horizon (BL-C) |
 | 3. Mirror health view | Partly: errors, traffic, data quality | Share of sustained sessions (ML-B), active vs. dormant packages (BL-F) |
 | Case A, load forecast | Not started | BL-A |
@@ -77,9 +77,9 @@ work on the VMs.
 ## 4. Slides
 
 Business results first. The time per team is not given; M3 had 20 slides for 5–7 minutes. Reuse the M3 deck: goal,
-architecture, topics, data findings, Lambda chart, release pulse. New: latency (median, p90, and why it is not 5–10 s),
-heavy clients (model against the best rule), forecast against the baseline, promised and delivered, impact, what we
-learned. The address to show is `bigcran.mi2.ai/main/dashboard`.
+architecture, topics, data findings, Lambda chart, release pulse. New: latency (median, p90 against 5–10 s), shown live
+on the real-time page; heavy clients (model against the best rule), forecast against the baseline, promised and
+delivered, impact, what we learned. The address to show is `bigcran.mi2.ai/main/dashboard`.
 
 ## 5. Changed since Milestone 3
 
@@ -96,11 +96,25 @@ learned. The address to show is `bigcran.mi2.ai/main/dashboard`.
 | Release to download peak: median 126 h, p90 156 h (`Milestone_3.tex:223,252`) | Not reliable. The 7-day horizon cuts off later peaks, releases from before the logs start are included, and 5 downloads are too few for a peak (BL-C) |
 | Microsoft: 14% of downloads "from 156 addresses", 908 downloads per IP (`Milestone_3.tex:213-214,244`, slides, Geography page) | The 14% holds. 156 is the sum of the daily distinct addresses: one address seen on 14 days counts 14 times. 908 is per address and active day. The page now says so (after the next deployment); the real count comes from `network_clients.py` (section 6) |
 | Volume rose on 13 December | A burst of five days (125,000–160,000 downloads a day), then 50,000–90,000 (EDA-1) |
-| Latency target 5–10 s, "not measured" (`Milestone_3.tex:603,651`) | Out of reach by design: a one-minute window plus a one-minute watermark give 1–2 minutes (SL-1) |
+| Latency target 5–10 s, "not measured" (`Milestone_3.tex:603,651`) | Out of reach for the design of Milestone 3: a one-minute window plus a one-minute watermark gave 1–2 minutes. Changed on 2026-12-26 for the minute counts, see below; the other live views are still slower |
 | The 28 features come "from the session's other hours" (`Milestone_3.tex:613`, `Milestone_3_Tests.tex:331`) | They come from the session's first requests, up to the decision point (at least 3 requests and 5 minutes), in the same first hour that the label covers. Requests after that point are not used |
 | "Empty hours are filled with 0 in the hourly views" (`Milestone_3.tex:455`) | They have no row |
 | The Mirror health page shows client IPs (`Milestone_3.tex:634`) | Only in sample mode, not on live data |
 | UP-03: "0 slots free" after losing a TaskManager (`Milestone_3_Tests.tex:270`) | The saved log is of another run, with 3 slots in use and 4 free after the loss (`test_logs/flink_restart/summary.log`) |
+
+**Live minute counts (changed 2026-12-26, not deployed yet).** `rt_mirror_minute` was a one-minute window, written once when
+the watermark passed it. It is now a running aggregate per minute with mini-batches of 2 s: the current minute is in the
+table within seconds and is written again while it grows. Consequences to describe:
+
+- a record that arrives late is added to its minute; before, it was dropped without a trace;
+- the current minute is always incomplete, so the page keeps it out of the averages and the lines and draws it as a circle;
+- after a restart the job leaves alone the minute it starts in, which it would have overwritten with a part of its requests;
+- the new column `updated_at` holds the time of the newest request counted, so the page shows how old its numbers are;
+- the other live views keep their delay by design: top packages 1–2 minutes, surge alerts up to an hour, release pulse 6 h.
+
+Checked on a stack of its own (`tests/speed_layer/run_test.sh`): the table equals an independent count in all columns, also
+with late and unordered records and after a restart. From the clean topic to the table: median 1.1 s, p90 2.2 s, max 4.0 s. Filebeat and the
+ingest job come on top (about 3–4 s by their settings, not measured).
 
 **Known limits to state:** 2.9% of the releases arrive more than 6 h late and are missed by the speed layer
 (`batch_release_lag` covers them, but no batch view corrects the release pulse); up to 60 s of records are counted twice in
@@ -113,7 +127,7 @@ model is scored live in Flink or that stays future work (ML-B).
 
 | What | Value | Task |
 |---|---|---|
-| Latency, log line to `rt_mirror_minute`: median, p90, max | – | SL-1 |
+| Latency, log line to `rt_mirror_minute`: median, p90, max | Only the last part so far, clean topic to table: median 1.1 s, p90 2.2 s, max 4.0 s (own test stack) | SL-1 |
 | Heavy clients: PR-AUC, ROC-AUC, recall at precision 0.8 for the rule, logistic regression and gradient boosting; difference to the rule with 95% interval; both controls; source-session split; seeds | – | ML-B |
 | Forecast: MAE and MAPE against the seasonal baseline | – | BL-A |
 | Release lag with the final horizon | – | BL-C |
@@ -138,15 +152,16 @@ steps, expected and actual result.
 | AM-01 to AM-09, UP-01 to UP-11, ML-00 | `Milestone_3_Tests.tex` | Copy; re-run UP-05 to UP-09 and keep the logs (TEST-1). Setup: `Milestone_3_notes.md`, "Tests to add". Also without a script or log in the repository: the DuckDB comparison behind AM-01 to AM-04, and AM-05, AM-06, UP-04 and UP-10 |
 | ML-01 to ML-06 | `Milestone_3_Tests.tex`, pending | Run on real data (ML-B, BL-A) |
 | 281 unit tests in 5 suites | `Milestone_3_Tests.tex` | Re-run on the freeze date |
-| E2E-01 to E2E-03, AM-10, UP-12 to UP-18 | below | New, none run yet |
+| E2E-01 to E2E-03, AM-10, AM-11, UP-12 to UP-18 | below | New; only AM-11 has run |
 
 | New case | Steps | Expected | Task |
 |---|---|---|---|
 | E2E-01 Mirror request, live path | On dev, write a marker download line into the log; follow it through `cran_mirror_logs`, `_clean`, `cran_mirror_package_downloads` into `rt_mirror_minute`; read it with the dashboard's data layer | Counted once in the right minute | TEST-4 |
 | E2E-02 Mirror request, batch path | The same line: Parquet in HDFS, then a run of `spark_batch`, then `batch_package_daily_downloads` and `batch_mirror_hourly`; compare with the live count | The same count in both layers | TEST-4 |
 | E2E-03 GitHub release | Send a marker release to `github_repo_updates` and later downloads of its version; read `rt_github_releases` and, with a short `LAG_HORIZON_DAYS`, `batch_release_lag` | The release and its lag appear | TEST-4 |
-| AM-10 Latency of the live views | On stage: `SELECT minute, WRITETIME(requests) FROM rt_mirror_minute WHERE day = …`, the delay from the end of each minute to its write; leave out minutes rewritten after a restart | A median of 1–2 minutes, from the window and the watermark; recorded as a limit against the 5–10 s target | SL-1 |
-| UP-12 JobManager restart, 7 jobs | On dev: restart `jobmanager`; compare `rt_mirror_minute` with HDFS | 7 jobs RUNNING, one copy each; at most 60 s of records repeated. The first minute read again (one hour before the restart) can be too low | SL-1 |
+| AM-10 Latency of the live views | On stage, with the new minute job: `SELECT minute, updated_at, WRITETIME(requests) FROM rt_mirror_minute WHERE day = …`; the delay is the write time minus `updated_at`, for the last request of each minute. Leave out the hour before a start of the job, which is written again | Median and p90 within 5–10 s | SL-1 |
+| AM-11 Live minute counts are exact and fast | `tests/speed_layer/run_test.sh`: sample hour, live and late requests, restart of the job, on a stack of its own | Table equals an independent count in all columns; p90 from clean topic to table at most 5 s | SL-1; passed 2026-12-26 |
+| UP-12 JobManager restart, 7 jobs | On dev: restart `jobmanager`; compare `rt_mirror_minute` with HDFS | 7 jobs RUNNING, one copy each; at most 60 s of records repeated; the hour before the restart is written again with the same counts | SL-1 |
 | UP-13 Loss of a TaskManager, 7 jobs | With `ha` and the speed jobs: stop `taskmanager2`, list the running tasks per job (`deploy/inspect.sh`; the job state alone is not enough), start it | Jobs that find slots run, the others wait; health shows 1/2 TaskManagers, but may still count 7/7 jobs; all 7 run afterwards | SL-1 |
 | UP-14 Two Kafka brokers down | Throwaway 3-node project: stop brokers 1 and 2, send marker lines through Filebeat, start both | Writes stop (min ISR 2); no acknowledged line is lost; delivery resumes | TEST-3 |
 | UP-15 Kafka failover on a real VM | On stage: stop one broker for 10 minutes under live traffic | As UP-05: writes continue with ISR 2, no under-replicated partitions afterwards | TEST-3 |

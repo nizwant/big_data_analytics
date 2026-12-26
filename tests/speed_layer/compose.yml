@@ -1,0 +1,37 @@
+# Added to docker-compose.yml by run_test.sh: the services the minute job needs, as a separate project without
+# published ports and without HDFS, so it runs next to a dev stack. The job runs from the working tree, not the image.
+x-flink-test: &flink-test
+  image: speedtest/pyflink:1.20.3
+  ports: !reset []
+  depends_on: !reset {}
+  environment: &flink-test-env
+    FLINK_PROPERTIES: |
+      jobmanager.rpc.address: jobmanager
+      jobmanager.memory.process.size: 1024m
+      taskmanager.memory.process.size: 1728m
+      taskmanager.numberOfTaskSlots: 2
+      state.checkpoints.dir: file:///tmp/checkpoints
+
+services:
+  kafka:
+    ports: !reset []
+  schema-registry:
+    ports: !reset []
+  cassandra:
+    ports: !reset []
+  jobmanager:
+    <<: *flink-test
+  taskmanager:
+    <<: *flink-test
+  flink-rt-mirror-minute-job:
+    image: speedtest/pyflink:1.20.3
+    environment: *flink-test-env  # the checkpoint directory is a setting of the job, sent by its container
+    volumes:
+      - ./src/pyflink:/opt/jobs:ro
+  check:
+    image: python:3.12-slim
+    command: ["sleep", "infinity"]
+    volumes:
+      - ./tests/speed_layer:/test:ro
+      - ./schemas:/schemas:ro
+      - ./example_data:/data:ro
