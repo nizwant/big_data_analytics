@@ -46,6 +46,8 @@ BATCH_TTL_S = 600
 MAP_CELL_DEG = 2
 PACKAGE_CHOICES = 1000
 CURVE_POINTS = 300
+# The minute job writes a request within about 10 s of its log line.
+MINUTE_SETTLE_S = 15
 
 
 def now() -> datetime:
@@ -91,6 +93,13 @@ def complete_days(df: pd.DataFrame) -> pd.DataFrame:
         cutoff = min(cutoff, df["computed_at"].max().date())
     days = pd.to_datetime(df["hour"] if "day" not in df else df["day"])
     return df[days.dt.date < cutoff]
+
+
+def split_minutes(mins: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """The live minutes that are over, and the ones still being counted: the current minute and, for the first
+    MINUTE_SETTLE_S of it, the one before, whose last records may still be on their way."""
+    over = mins["minute"] <= (now() - timedelta(seconds=60 + MINUTE_SETTLE_S)).replace(tzinfo=None)
+    return mins[over], mins[~over]
 
 
 def drop_backlog_day(dq: pd.DataFrame, first_day: date | None) -> tuple[pd.DataFrame, int]:
@@ -364,11 +373,13 @@ class SampleSource(Source):
         log = self.log.copy()
         off = self._replay_offset()
         log["age_min"] = (off - log["minute"]) % 60  # 0 = the current minute
-        return log
+        # Of the current minute only the part up to the current second has "happened".
+        second = (log["ts"] - log["ts"].min()).dt.total_seconds() % 60
+        return log[(log["age_min"] > 0) | (second <= datetime.now(timezone.utc).second)]
 
     def rt_minute(self):
         log = self._replayed()
-        now = datetime.now(timezone.utc).replace(second=0, microsecond=0)
+        now = datetime.now(timezone.utc).replace(second=0, microsecond=0, tzinfo=None)  # naive, as from Cassandra
         g = log.groupby("age_min")
         df = pd.DataFrame({
             "requests": g.size(),
@@ -612,12 +623,15 @@ class CassandraSource(Source):
         return self._recent("rt_mirror_minute", "minute", timedelta(minutes=60), newest_first=False)
 
     def rt_today(self):
-        """Downloads counted by the speed layer since midnight, for the chart that joins it with the batch view."""
+        """Requests and downloads counted by the speed layer since midnight; `until` is its newest minute, `newest` the
+        time of the newest request counted (None in rows written before 2026-12-26)."""
         today = now().date()
         df = self._per_day("rt_mirror_minute", today, today)
         if df is None or df.empty:
             return None
-        return {"day": today, "downloads": int(df["downloads"].sum()), "until": df["minute"].max()}
+        newest = df["updated_at"].max() if "updated_at" in df else None
+        return {"day": today, "requests": int(df["requests"].sum()), "downloads": int(df["downloads"].sum()),
+                "until": df["minute"].max(), "newest": None if pd.isna(newest) else newest}
 
     def rt_top_packages(self, window_min):
         df = self._df("SELECT * FROM rt_top_packages WHERE window = %s", (f"{window_min}m",))

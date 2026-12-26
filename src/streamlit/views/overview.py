@@ -69,7 +69,8 @@ ranking = src.top_packages(window)
 if ranking is None or ranking.empty:
     # Until the Spark job package_aggregates has run: rank the sidebar period from the daily table.
     st.caption("`batch_top_packages` is not filled yet (Spark job `package_aggregates`): ranking the period "
-               "selected in the sidebar from `batch_package_daily_downloads` instead.")
+               "selected in the sidebar from `batch_package_daily_downloads` instead. Client IPs are the sum of the "
+               "daily counts, so an address counts once per day.")
     pkg = src.package_daily(start, end)
     ranking = (pkg.groupby("package_name", as_index=False)
                .agg(downloads=("downloads", "sum"), unique_ips=("unique_ips", "sum"))

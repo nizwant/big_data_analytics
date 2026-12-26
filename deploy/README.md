@@ -289,6 +289,22 @@ counted twice. It leaves the 60-minute chart within the hour; the rows stay in C
 tables are computed from HDFS and are not affected. This is accepted: the clean records have no id, so removing
 repeats would also merge two identical requests of the same second.
 
+**The minute counts move while the page is open** (since 2026-12-26). `rt_mirror_minute` writes the current minute again
+every 2 s instead of once when it is over, and stores the time of the newest request counted in the new column
+`updated_at`. To update a VM that runs the older version, after pulling, in this order (the job cannot start without the
+column; the page works with and without it):
+
+```sh
+deploy/cassandra_init.sh $E                                          # adds the column, changes nothing else
+docker compose $E build flink-rt-mirror-minute-job dashboard
+docker compose $E up -d --no-deps flink-rt-mirror-minute-job         # cancels the old copy of the job, then submits
+docker compose $E up -d --no-deps dashboard
+deploy/flink_job_id.sh <host>:8081 rt_mirror_minute                  # one id
+```
+
+Then open the real-time page: "Requests today" grows at every refresh, and "Latest request counted" says a few seconds.
+The other jobs keep running. Test on a stack of its own: `tests/speed_layer/run_test.sh`.
+
 On start a job reads the Kafka topics from "now minus what it needs" (1 h for the minute and top tables, 7 days and 6 h
 for surges and releases), which rebuilds its state; the upserts make that repeat harmless.
 

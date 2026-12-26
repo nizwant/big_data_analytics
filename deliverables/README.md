@@ -5,6 +5,7 @@
 | 1 | [PDF](pdf/Milestone_1.pdf) | – | – | [`Milestone_1.md`](Milestone_1.md) |
 | 2 | [PDF](pdf/Milestone_2_Report.pdf) | [PDF](pdf/Milestone_2_Presentation.pdf) | [PDF](pdf/Milestone_2_Tests.pdf) | `Milestone_2.tex`, `Milestone_2_Presentation.tex`, `Milestone_2_Tests.tex`; requirements in [`milestone_2_reqs.md`](milestone_2_reqs.md) |
 | 3 | [PDF](pdf/Milestone_3_Report.pdf) | [PDF](pdf/Milestone_3_Presentation.pdf) | [PDF](pdf/Milestone_3_Tests.pdf) | `Milestone_3.tex`, `Milestone_3_Presentation.tex`, `Milestone_3_Tests.tex`; working notes in [`Milestone_3_notes.md`](Milestone_3_notes.md) |
+| 4 | – | – | – | not written yet; requirements, plan and results in [`Milestone_4_notes.md`](Milestone_4_notes.md) |
 
 `pdf/` holds the submitted versions and is the only place PDFs are committed (`.gitignore` ignores `*.pdf` elsewhere).
 The Milestone 2 PDFs were rebuilt from the sources on 2026-12-21, dated 23 November 2026 (the sources' last change).

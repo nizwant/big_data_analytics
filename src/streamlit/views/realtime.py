@@ -9,7 +9,7 @@ import theme as t
 
 src = data.get_source()
 
-t.header("Real-time demand", "What is happening on the mirror right now? Refreshes every 10 seconds.")
+t.header("Real-time demand", "What is happening on the mirror right now? Refreshes every 5 seconds.")
 if src.is_demo:
     t.demo_badge("replays the real sample hour minute by minute, so the newest minute is always 'now'. "
                  "In production these come from the Flink rt_* tables (SL-1).")
@@ -27,6 +27,34 @@ def complete_days(_src, today):
     return hours.assign(day=hours["hour"].dt.date).groupby("day", as_index=False)["downloads"].sum()
 
 
+def since_last_refresh(key: str, value: int) -> str | None:
+    """The growth of a counter since this browser session last drew it (nothing at midnight, when it starts again)."""
+    before = st.session_state.get(key)
+    st.session_state[key] = value
+    return f"{value - before:+,}" if before is not None and value > before else None
+
+
+def counters(mins: pd.DataFrame, today: dict | None) -> None:
+    """The numbers that move while the page is open: today's totals and the current minute."""
+    at = data.now().replace(tzinfo=None)
+    current = mins[mins["minute"] == at.replace(second=0, microsecond=0)]
+    c1, c2, c3, c4 = st.columns(4)
+    for col, name in ((c1, "requests"), (c2, "downloads")):
+        col.metric(f"{name.capitalize()} today", "–" if today is None else f"{today[name]:,}",
+                   None if today is None else since_last_refresh(f"rt_{name}_today", today[name]),
+                   help="Since midnight UTC, counted by the speed layer. The change is since the last refresh.")
+    c3.metric("This minute so far", f"{int(current['requests'].sum()):,} requests",
+              help=f"{int(current['downloads'].sum()):,} of them package downloads. Starts again every minute.")
+    newest = None if today is None else today["newest"]
+    c4.metric("Latest request counted", "–" if newest is None else age((at - newest).total_seconds()),
+              help="How far the live counts are behind the mirror.")
+
+
+def age(seconds: float) -> str:
+    seconds = max(int(seconds), 0)
+    return f"{seconds} s ago" if seconds < 120 else f"{seconds // 60:,} min ago"
+
+
 def kpis(mins: pd.DataFrame) -> None:
     last5 = mins.tail(5)
     err5 = (last5["errors_4xx"].sum() + last5["errors_5xx"].sum()) / max(last5["requests"].sum(), 1)
@@ -39,8 +67,13 @@ def kpis(mins: pd.DataFrame) -> None:
     c4.metric("Error rate (last 5 min)", f"{err5:.2%}", help=f"{n_err} failed requests in the last 5 minutes")
 
 
-def last_hour(mins: pd.DataFrame) -> None:
+def last_hour(mins: pd.DataFrame, counting: pd.DataFrame) -> None:
+    """Lines for the complete minutes. The minute still being counted is a dot that climbs: a line would always dip."""
     fig = go.Figure()
+    for col, color in (("requests", t.BLUE), ("downloads", t.ORANGE)):
+        fig.add_scatter(x=counting["minute"], y=counting[col], mode="markers", showlegend=False,
+                        marker=dict(color=color, size=9, symbol="circle-open", line=dict(width=2)),
+                        hovertemplate=f"%{{y:,}} so far<extra>{col.capitalize()}</extra>")
     fig.add_scatter(x=mins["minute"], y=mins["requests"], name="Requests", mode="lines",
                     line=dict(color=t.BLUE, width=2), hovertemplate="%{y:,}<extra>Requests</extra>")
     fig.add_scatter(x=mins["minute"], y=mins["downloads"], name="Downloads", mode="lines",
@@ -71,7 +104,7 @@ def today_so_far() -> None:
     t.chart(fig, 300)
 
 
-@st.fragment(run_every="10s")
+@st.fragment(run_every="5s")
 def live():
     mins = src.rt_minute()
     if mins is None:
@@ -80,15 +113,19 @@ def live():
     if mins.empty:
         st.info("No requests in the last 60 minutes.", icon=":material/hourglass_empty:")
     else:
-        kpis(mins)
-        st.caption(f"Newest complete minute {mins['minute'].max():%d %b %H:%M} UTC")
+        complete, counting = data.split_minutes(mins)
+        counters(mins, src.rt_today())
+        if not complete.empty:
+            kpis(complete)
+            st.caption(f"Newest complete minute {complete['minute'].max():%d %b %H:%M} UTC")
 
     left, right = st.columns([3, 2])
     with left:
-        t.section("Last 60 minutes", "Requests and package downloads per minute. After a restart of the ingest jobs "
-                                     "some records can count twice here; the batch views are exact.")
+        t.section("Last 60 minutes", "Requests and package downloads per minute; the circles are the minute still being "
+                                     "counted. After a restart of the ingest jobs some records can count twice "
+                                     "here; the batch views are exact.")
         if not mins.empty:
-            last_hour(mins)
+            last_hour(complete, counting)
     with right:
         window = st.segmented_control("Window", ["15 min", "60 min"], default="15 min", key="rt_window")
         w = 60 if window == "60 min" else 15

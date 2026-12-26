@@ -1,8 +1,9 @@
 """Data layer: the sample source and the Cassandra source's handling of missing tables."""
 
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from types import SimpleNamespace
 
+import pandas as pd
 import pytest
 
 import data
@@ -37,7 +38,37 @@ def test_platform_columns_add_up(sample):
 def test_live_minutes_cover_one_hour(sample):
     mins = sample.rt_minute()
     assert len(mins) == 60
-    assert mins["requests"].sum() == len(sample.log)
+    # All of the sample hour, except the part of the current minute that is still to come.
+    current = sample.log["minute"].value_counts().max()
+    assert len(sample.log) - current <= mins["requests"].sum() <= len(sample.log)
+
+
+def test_minutes_still_being_counted_are_kept_apart(monkeypatch):
+    mins = pd.DataFrame({"minute": [datetime(2026, 12, 20, 12, m) for m in (28, 29, 30)]})
+
+    def counting(clock):
+        monkeypatch.setenv("DASHBOARD_NOW", f"2026-12-20T{clock}Z")
+        complete, rest = data.split_minutes(mins)
+        assert len(complete) + len(rest) == 3
+        return [m.minute for m in rest["minute"]]
+
+    assert counting("12:30:05") == [29, 30]  # the last records of 12:29 may still arrive
+    assert counting("12:30:15") == [30]
+
+
+def test_today_so_far_adds_up_the_minutes(monkeypatch):
+    monkeypatch.setenv("DASHBOARD_NOW", "2026-12-20T12:30:20Z")
+    rows = [{"minute": datetime(2026, 12, 20, 12, 29), "requests": 180, "downloads": 140},
+            {"minute": datetime(2026, 12, 20, 12, 30), "requests": 60, "downloads": 40}]
+
+    class Session:
+        def execute(self, cql, params=()):
+            return rows
+
+    today = data.CassandraSource(Session()).rt_today()
+    assert (today["requests"], today["downloads"], today["newest"]) == (240, 180, None)  # no updated_at column yet
+    rows[0]["updated_at"], rows[1]["updated_at"] = None, datetime(2026, 12, 20, 12, 30, 17)
+    assert data.CassandraSource(Session()).rt_today()["newest"] == datetime(2026, 12, 20, 12, 30, 17)
 
 
 def test_heavy_rule(sample):

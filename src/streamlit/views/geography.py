@@ -6,6 +6,10 @@ import streamlit as st
 import data
 import theme as t
 
+# The tables count distinct addresses per day, so a sum over the period counts an address once per day it was seen.
+IP_SUM_LABEL = "Client IPs (daily sum)"
+IP_SUM_HELP = "Distinct addresses of each day, added up: an address seen on 14 days counts 14 times."
+
 src = data.get_source()
 start, end = st.session_state["range"]
 
@@ -79,7 +83,7 @@ with a:
     st.dataframe(plc, hide_index=True, width="stretch",
                  column_config={"region": "Region", "city": "City",
                                 "downloads": st.column_config.NumberColumn("Downloads", format="%d"),
-                                "unique_ips": st.column_config.NumberColumn("Client IPs", format="%d"),
+                                "unique_ips": st.column_config.NumberColumn(IP_SUM_LABEL, format="%d", help=IP_SUM_HELP),
                                 "share_of_pl": st.column_config.ProgressColumn("Share of PL", format="percent",
                                                                                min_value=0, max_value=1)})
 with b:
@@ -100,19 +104,19 @@ with b:
         t.chart(fig, 300)
 
 if net is not None and not net.empty:
-    t.section("Top networks (ASN)", "A high downloads-per-IP ratio points to a few heavy clients, not many people.")
+    t.section("Top networks (ASN)", "Many downloads per IP and day point to heavy clients, not to many people.")
     by_net = (net.groupby(["asn", "as_org", "is_cloud"])
               .agg(downloads=("downloads", "sum"), unique_ips=("unique_ips", "sum"))
               .reset_index().sort_values("downloads", ascending=False).head(15))
-    by_net["per_ip"] = by_net["downloads"] / by_net["unique_ips"].clip(lower=1)
+    by_net["per_ip_day"] = by_net["downloads"] / by_net["unique_ips"].clip(lower=1)
     by_net["share"] = by_net["downloads"] / max(net["downloads"].sum(), 1)
     by_net["is_cloud"] = by_net["is_cloud"].map({True: "Cloud / hosting", False: "ISP / other"})
     st.dataframe(by_net, hide_index=True, width="stretch",
                  column_config={"asn": st.column_config.NumberColumn("ASN", format="AS%d"),
                                 "as_org": "Organisation", "is_cloud": "Type",
                                 "downloads": st.column_config.NumberColumn("Downloads", format="%d"),
-                                "unique_ips": st.column_config.NumberColumn("Client IPs", format="%d"),
-                                "per_ip": st.column_config.NumberColumn("Per IP", format="%.1f"),
+                                "unique_ips": st.column_config.NumberColumn(IP_SUM_LABEL, format="%d", help=IP_SUM_HELP),
+                                "per_ip_day": st.column_config.NumberColumn("Per IP and day", format="%.1f"),
                                 "share": st.column_config.ProgressColumn("Share", format="percent",
                                                                          min_value=0, max_value=float(by_net["share"].max()))})
 
