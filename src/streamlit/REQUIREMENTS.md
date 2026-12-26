@@ -134,17 +134,18 @@ The landing page: “How busy is the mirror and what do people download?”
 | World map | Downloads per country (choropleth) plus city bubbles from latitude and longitude | `batch_location_daily_downloads` | Now |
 | Poland focus | Share of downloads from PL; top Polish regions and cities | `batch_location_daily_downloads` | Now |
 | Country table | Downloads, unique IPs, downloads per IP, failed requests; trend over the range | `batch_location_daily_downloads` | Now |
-| Top networks (ASN) | Downloads and unique IPs per AS organisation, with downloads per IP to expose single heavy clients | `batch_network_daily_downloads` | Now |
+| Top networks (ASN) | Downloads and the daily sum of unique IPs per AS organisation, with downloads per IP and day to expose heavy clients. Distinct IPs over the whole period: `src/spark/jobs/network_clients.py` | `batch_network_daily_downloads` | Now |
 | Cloud vs consumer | Share of downloads from cloud or hosting ASNs (Amazon, Google, Microsoft, Hetzner, OVH…) against ISPs, per day | `batch_network_daily_downloads` plus a static ASN category list in the app | Now |
 | Attribution | “IP geolocation by DB-IP” with a link, required by CC BY 4.0 | – | Now |
 
 ### 3. Real-time demand (speed layer)
 
-“What is happening on the mirror right now?” The page auto-refreshes every 10 s.
+“What is happening on the mirror right now?” The page auto-refreshes every 5 s.
 
 | Element | Analytic | Source | Ready |
 | --- | --- | --- | --- |
-| Live KPIs | Requests per minute, downloads per minute, bytes per second, error rate over the last 5 and 60 min | `rt_mirror_minute` | Now |
+| Live counters | Requests and downloads today with the growth since the last refresh, the current minute so far, the age of the newest request counted | `rt_mirror_minute` | Now |
+| Live KPIs | Requests per minute, downloads per minute, bytes per second, error rate over the last 5 complete minutes | `rt_mirror_minute` | Now |
 | Live top-N | Top 20 packages over the last 15 min and 60 min, ranked by distinct IPs | `rt_top_packages` | Now |
 | Surge alerts | Hours with at least 20 client IPs for a package, 3 times its 24 h average or more (task D), with the factor and, about 6 h later, the GitHub release behind it. Last 7 days | `rt_surge_alerts` | Now |
 | Release pulse | Downloads of each package since its latest release of the last 7 days, the released version apart (temporal join, about 6 h behind) | `rt_release_pulse` | Now |
@@ -200,7 +201,7 @@ The contract has 20 tables. 14 exist: 9 `batch_*` and 5 `rt_*`. 6 are still miss
 
 | Table | Primary key | Columns | Source topic |
 | --- | --- | --- | --- |
-| `rt_mirror_minute` | ((day), minute) | requests, downloads, bytes\_sent, errors\_4xx, errors\_5xx, unique\_ips | cran\_mirror\_logs\_clean, cran\_mirror\_package\_downloads |
+| `rt_mirror_minute` | ((day), minute) | requests, downloads, bytes\_sent, errors\_4xx, errors\_5xx, unique\_ips, updated\_at (newest request counted) | cran\_mirror\_logs\_clean, cran\_mirror\_package\_downloads |
 | `rt_top_packages` | ((window), rank) with window in {15m, 60m} | package\_name, downloads, unique\_ips, updated\_at | cran\_mirror\_package\_downloads |
 | `rt_surge_alerts` | ((day), detected\_at, package\_name) | window\_count, baseline, factor, release\_tag, hours\_since\_release, release\_checked\_at | cran\_mirror\_package\_downloads (+ github\_repo\_updates\_clean). The row is written at detection; the three release columns are filled about 6 h later by the temporal join, so an empty `release_checked_at` means "release check pending", not "no release". Upstream releases only, never `cran/*`; about 3% of releases arrive later than 6 h and are not matched |
 | `rt_release_pulse` (TTL 30 days) | ((day), release\_ts, package\_name) | repo\_name, release\_tag, downloads\_since, unique\_ips\_since, new\_version\_downloads, updated\_at | cran\_mirror\_package\_downloads + github\_repo\_updates\_clean (temporal join, 7-day horizon, about 6 h behind). The mirror syncs once a day, so show it by day |
@@ -223,7 +224,7 @@ The model version is stored on every scored row, so the dashboard can show which
 ### Rules for the dashboard service
 
 - It reads only, with `cassandra-driver`, over the compose network, at consistency ONE. It never connects to Kafka, HDFS or MLflow.
-- The large batch reads (packages, locations and networks per day) and the daily history of “Today so far” are cached for 10 minutes. The real-time page refreshes its live part every 10 s and the release elements every 60 s.
+- The large batch reads (packages, locations and networks per day) and the daily history of “Today so far” are cached for 10 minutes. The real-time page refreshes its live part every 5 s and the release elements every 60 s.
 - If a table is missing or empty, the element shows which task fills it.
 - The health endpoint checks the service (`dashboard`).
 
