@@ -649,6 +649,7 @@ services:
     environment:
       <<: *spark-env
       HEAVY_CLIENTS_SOURCE: hdfs://namenode:8020/data/clean/cran_mirror_logs
+      CRAN_EXCLUDED_IPS: ${CRAN_EXCLUDED_IPS:-192.168.95.3}
       MLFLOW_TRACKING_URI: http://mlflow:5000
       MLFLOW_HTTP_REQUEST_MAX_RETRIES: "3"
       MLFLOW_HTTP_REQUEST_TIMEOUT: "30"

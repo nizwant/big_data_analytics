@@ -3,7 +3,8 @@
 Verdict "pass" when the lower bound of the 95% client-level bootstrap CI of ΔPR-AUC
 (best model - rule) is >= MIN_DELTA (0.02). Client = IP without the dev replay's `#<copy>`.
 
-SPLIT: time (TRAIN_DAYS / VAL_DAYS) or source_session (whole clients on one side).
+SPLIT: time (TRAIN_DAYS / VAL_DAYS) or source_session (whole clients on one side, drawn per seed).
+EXCLUDED_DAYS: comma-separated UTC days whose sessions are left out.
 POC_CONTROL: none, shuffle (permuted labels, must fail) or planted (label built from
 PLANTED_FEATURES, must pass). Comma-separated; one MLflow run per split, control and seed.
 
@@ -23,9 +24,10 @@ from mlflow.models import infer_signature
 from pyspark.sql import SparkSession, Window
 from pyspark.sql import functions as F
 from sklearn.ensemble import HistGradientBoostingClassifier
+from sklearn.inspection import permutation_importance
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import average_precision_score, precision_recall_curve, roc_auc_score
-from sklearn.pipeline import make_pipeline
+from sklearn.pipeline import Pipeline, make_pipeline
 from sklearn.preprocessing import StandardScaler
 
 import heavy_clients as hc
@@ -43,6 +45,8 @@ CONTROLS = os.environ.get("POC_CONTROL", "none").split(",")
 PLANTED_FEATURES = os.environ.get("PLANTED_FEATURES", "log_rate_per_min,hour_sin").split(",")
 PLANTED_NOISE = float(os.environ.get("PLANTED_NOISE", "0.5"))
 MIN_DELTA = float(os.environ.get("MIN_DELTA", "0.02"))
+EXCLUDED_IPS = [ip.strip() for ip in os.environ.get("CRAN_EXCLUDED_IPS", "").split(",") if ip.strip()]
+EXCLUDED_DAYS = [day.strip() for day in os.environ.get("EXCLUDED_DAYS", "").split(",") if day.strip()]
 DAY_S = 86_400
 
 FEATURES = list(hc.FEATURES)
@@ -84,7 +88,7 @@ def build_examples(spark, window_start, cutoff):
     read_from = datetime.fromtimestamp(window_start - DAY_S, tz=timezone.utc).strftime("%Y-%m-%d")
     requests = (
         spark.read.parquet(SOURCE)
-        .where(F.col("dt") >= read_from)
+        .where((F.col("dt") >= read_from) & ~F.col("ip").isin(EXCLUDED_IPS))
         .select("ip", F.col("event_ts").cast("timestamp").cast("double").alias("ts"),
                 "path", "protocol", "status", "bytes_sent")
         .where(F.col("ts") < cutoff + hc.LABEL_HORIZON_S)
@@ -157,12 +161,20 @@ def client_key(ips):
     return ips.str.split("#", n=1).str[0]
 
 
-def split_examples(data, split, val_start):
+def session_days(data):
+    return pd.to_datetime(data["session_start"], unit="s").dt.strftime("%Y-%m-%d").rename("day")
+
+
+def sessions_per_day(data):
+    return data.groupby(session_days(data))["label"].agg(sessions="size", heavy="sum")
+
+
+def split_examples(data, split, val_start, seed):
     if split == "time":
         return data[data["session_start"] < val_start], data[data["session_start"] >= val_start]
     # crc32: stable across processes, unlike hash().
     in_val = client_key(data["ip"]).map(
-        lambda k: zlib.crc32(k.encode()) % (TRAIN_DAYS + VAL_DAYS) < VAL_DAYS
+        lambda k: zlib.crc32(f"{seed}:{k}".encode()) % (TRAIN_DAYS + VAL_DAYS) < VAL_DAYS
     )
     return data[~in_val], data[in_val]
 
@@ -188,6 +200,21 @@ def apply_control(train, val, control, rng):
     elif control != "none":
         raise ValueError(f"unknown POC_CONTROL {control!r}")
     return train, val
+
+
+def hyperparameters(model):
+    return (model[-1] if isinstance(model, Pipeline) else model).get_params()
+
+
+def feature_importance(models, X_val, y_val, seed):
+    permutation = permutation_importance(models["hist_gradient_boosting"], X_val, y_val,
+                                         scoring="average_precision", random_state=seed)
+    return pd.DataFrame({
+        "feature": FEATURES,
+        "logistic_regression_coefficient": models["logistic_regression"][-1].coef_[0],
+        "hgb_permutation_mean": permutation.importances_mean,
+        "hgb_permutation_std": permutation.importances_std,
+    }).sort_values("hgb_permutation_mean", ascending=False)
 
 
 def comparison_table(results, deltas):
@@ -256,6 +283,7 @@ def run(spark, info):
     info(f"Sessions from {iso(window_start)}; validation from {iso(val_start)} to {iso(cutoff)}")
 
     data = build_examples(spark, window_start, cutoff).toPandas()
+    data = data[~session_days(data).isin(EXCLUDED_DAYS)]
     if data.empty:
         print("no session reached its decision point", file=sys.stderr)
         return 1
@@ -268,15 +296,16 @@ def run(spark, info):
         "val_to": iso(cutoff), "train_days": TRAIN_DAYS, "val_days": VAL_DAYS,
         "target_precision": TARGET_PRECISION, "min_positives": MIN_POSITIVES,
         "bootstrap_samples": BOOTSTRAP_SAMPLES, "min_delta": MIN_DELTA,
+        "excluded_ips": ",".join(EXCLUDED_IPS), "excluded_days": ",".join(EXCLUDED_DAYS),
         **{name: getattr(hc, name) for name in (
             "SESSION_GAP_S", "DECISION_MIN_REQUESTS", "DECISION_MIN_AGE_S", "LABEL_HORIZON_S",
             "LABEL_MIN_REQUESTS", "LABEL_MIN_WINDOWS", "WINDOW_S")},
     }
     verdicts = {}
     for split in SPLITS:
-        train, val = split_examples(data, split, val_start)
         for control in CONTROLS:
             for seed in SEEDS:
+                train, val = split_examples(data, split, val_start, seed)
                 c_train, c_val = apply_control(train, val, control, np.random.default_rng(seed))
                 verdict = evaluate_and_log(c_train, c_val, split, control, seed, params, info)
                 verdicts.setdefault((split, control), []).append(verdict)
@@ -299,6 +328,7 @@ def evaluate_and_log(train, val, split, control, seed, params, info):
         if control == "planted":
             mlflow.log_params({"planted_features": ",".join(PLANTED_FEATURES), "planted_noise": PLANTED_NOISE})
         mlflow.log_metrics({**counts, "val_base_rate": counts["val_positives"] / max(len(val), 1)})
+        mlflow.log_text(sessions_per_day(pd.concat([train, val])).to_csv(), "sessions_per_day.csv")
 
         if min(counts["train_positives"], counts["val_positives"]) < MIN_POSITIVES:
             mlflow.set_tag("verdict", "inconclusive")
@@ -338,12 +368,18 @@ def evaluate_and_log(train, val, split, control, seed, params, info):
                 if name == "baseline":
                     mlflow.log_params({"feature": rule_feature, "direction": rule_sign})
                     mlflow.log_metric("train_pr_auc", rule_train_ap)
-                elif control == "none":
+                else:
+                    mlflow.log_params(hyperparameters(models[name]))
+                if name != "baseline" and control == "none":
                     mlflow.sklearn.log_model(
                         models[name], name="model",
                         signature=infer_signature(X_val.head(), scores[name][:5]),
                         skops_trusted_types=SKOPS_TRUSTED.get(name),
                     )
+
+        if control == "none":
+            importance = feature_importance(models, X_val, y_val, seed)
+            mlflow.log_text(importance.to_csv(index=False), "feature_importance.csv")
 
         best = max(models, key=lambda m: results[m]["pr_auc"])
         verdict = "pass" if deltas[best]["low"] >= MIN_DELTA else "fail"
