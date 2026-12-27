@@ -1,10 +1,10 @@
 """Heavy-client PoC: logistic regression and HGB vs the best single-feature rule.
 
-Verdict "pass" when the lower bound of the 95% client-level bootstrap CI of ΔPR-AUC
-(best model - rule) is >= MIN_DELTA (0.02). Client = IP without the dev replay's `#<copy>`.
+Verdict "pass" when the lower bound of the 95% bootstrap CI of ΔPR-AUC (best model - rule),
+resampled by /24 network, is >= MIN_DELTA (0.02).
+Client = IP without the dev replay's `#<copy>`.
 
-SPLIT: time (TRAIN_DAYS / VAL_DAYS) or source_session (whole clients on one side, drawn per seed).
-EXCLUDED_DAYS: comma-separated UTC days whose sessions are left out.
+SPLIT: time (TRAIN_DAYS / VAL_DAYS) or source_session (whole /24 networks on one side).
 POC_CONTROL: none, shuffle (permuted labels, must fail) or planted (label built from
 PLANTED_FEATURES, must pass). Comma-separated; one MLflow run per split, control and seed.
 
@@ -140,13 +140,13 @@ def best_single_rule(train):
     return max(candidates, key=lambda c: c[2])
 
 
-def bootstrap_delta(y, model_scores, base_scores, clients, rng):
-    """95% interval of PR-AUC(model) - PR-AUC(baseline), resampling clients with replacement."""
-    codes, _ = pd.factorize(clients)
-    n_clients = codes.max() + 1
+def bootstrap_delta(y, model_scores, base_scores, groups, rng):
+    """95% interval of PR-AUC(model) - PR-AUC(baseline), resampling groups with replacement."""
+    codes, _ = pd.factorize(groups)
+    n_groups = codes.max() + 1
     deltas = []
     for _ in range(BOOTSTRAP_SAMPLES):
-        weights = np.bincount(rng.integers(0, n_clients, n_clients), minlength=n_clients)[codes]
+        weights = np.bincount(rng.integers(0, n_groups, n_groups), minlength=n_groups)[codes]
         if (weights * y).sum() == 0 or (weights * (1 - y)).sum() == 0:
             continue
         deltas.append(
@@ -161,6 +161,10 @@ def client_key(ips):
     return ips.str.split("#", n=1).str[0]
 
 
+def network_key(ips):
+    return client_key(ips).str.rsplit(".", n=1).str[0]
+
+
 def session_days(data):
     return pd.to_datetime(data["session_start"], unit="s").dt.strftime("%Y-%m-%d").rename("day")
 
@@ -173,7 +177,7 @@ def split_examples(data, split, val_start, seed):
     if split == "time":
         return data[data["session_start"] < val_start], data[data["session_start"] >= val_start]
     # crc32: stable across processes, unlike hash().
-    in_val = client_key(data["ip"]).map(
+    in_val = network_key(data["ip"]).map(
         lambda k: zlib.crc32(f"{seed}:{k}".encode()) % (TRAIN_DAYS + VAL_DAYS) < VAL_DAYS
     )
     return data[~in_val], data[in_val]
@@ -353,10 +357,10 @@ def evaluate_and_log(train, val, split, control, seed, params, info):
         results = {name: evaluate(y_val, s) for name, s in scores.items()}
 
         rng = np.random.default_rng(seed)
-        clients = client_key(val["ip"]).to_numpy()
+        networks = network_key(val["ip"]).to_numpy()
         deltas = {}
         for name in models:
-            low, high = bootstrap_delta(y_val, scores[name], scores["baseline"], clients, rng)
+            low, high = bootstrap_delta(y_val, scores[name], scores["baseline"], networks, rng)
             deltas[name] = {"delta": results[name]["pr_auc"] - results["baseline"]["pr_auc"],
                             "low": low, "high": high}
             mlflow.log_metrics({f"delta_pr_auc_{name}": deltas[name]["delta"],

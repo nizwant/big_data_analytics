@@ -1,5 +1,3 @@
-"""Tests of heavy_clients_poc.py. Skipped without PySpark and MLflow; run as in test_aggregates.py."""
-
 from datetime import datetime, timezone
 
 import numpy as np
@@ -47,14 +45,14 @@ def test_sessions_per_day():
     }
 
 
-def test_source_session_split_depends_on_seed_and_keeps_clients_together():
-    data = pd.DataFrame({"ip": [f"10.0.0.{i}#{copy}" for i in range(200) for copy in range(2)]})
+def test_source_session_split_depends_on_seed_and_keeps_networks_together():
+    data = pd.DataFrame({"ip": [f"10.0.{i}.{host}#0" for i in range(200) for host in range(2)]})
     validation = []
     for seed in (1, 2):
         train, val = poc.split_examples(data, "source_session", 0, seed)
-        clients = set(poc.client_key(val["ip"]))
-        assert clients and clients.isdisjoint(poc.client_key(train["ip"]))
-        validation.append(clients)
+        networks = set(poc.network_key(val["ip"]))
+        assert networks and networks.isdisjoint(poc.network_key(train["ip"]))
+        validation.append(networks)
     assert validation[0] != validation[1]
 
 
